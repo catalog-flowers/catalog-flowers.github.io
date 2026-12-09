@@ -1,0 +1,1113 @@
+<!DOCTYPE html>
+
+<html lang="ru">
+
+<head>
+
+  <meta charset="UTF-8" />
+
+<meta
+ name="viewport"
+ content="width=device-width, initial-scale=1"
+/>
+
+  <title>
+    Каталог цветов
+  </title>
+
+  <link rel="manifest" href="./manifest.json?v=20261209-5ee93493">
+
+  <meta name="theme-color" content="#e7ecdd">
+
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Цветы">
+
+  <meta name="mobile-web-app-capable" content="yes">
+  <link rel="apple-touch-icon" sizes="180x180" href="./flower/pwa-icon-180.png">
+  <link rel="icon" href="./flower/tulip-mascot.png?v=1" type="image/png">
+
+  <link
+    rel="stylesheet"
+  href="./style.css?v=20261209-5ee93493"
+  />
+
+
+<link rel="preload" as="image" href="./flower/tulip-mascot.png?v=1" type="image/png" fetchpriority="high">
+<link rel="preload" as="image" href="./flower/info.svg?v=2" type="image/svg+xml">
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fira+Sans:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+
+
+<meta property="og:type" content="website">
+<meta property="og:title" content="Каталог цветов — Новый сезон">
+<meta property="og:description" content="Выбирайте любимые сорта цветов и оформляйте заказ в каталоге.">
+<!-- После публикации добавьте абсолютные og:url, og:image и twitter:image (см. README). -->
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Каталог цветов — Новый сезон">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Каталог цветов — Новый сезон">
+<meta name="twitter:description" content="Выбирайте любимые сорта цветов и оформляйте заказ в каталоге.">
+
+
+</head>
+<body>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <div id="loadingScreen">
+
+  <img
+  id="loadingFlower"
+  class="is-breathing"
+  src="./flower/tulip-mascot.png?v=1"
+  decoding="async"
+  fetchpriority="high"
+  alt=""
+>
+<div class="loading-text">
+  Подготавливаем каталог…
+</div>
+</div>
+
+  <div class="app">
+
+
+<!-- HEADER -->
+
+<div class="header">
+
+  <div class="logo">
+
+    <div class="logo-flower-wrap">
+
+      <picture style="display: contents;">
+        <source media="(prefers-reduced-motion: reduce)" srcset="./flower/tulip-mascot.png?v=1">
+        <source type="image/webp" srcset="./flower/tulip-opal.webp?v=1">
+      <img
+        src="./flower/tulip-mascot.png?v=1"
+        class="logo-flower"
+        id="logoFlower"
+        width="46"
+        height="46"
+        decoding="sync"
+        fetchpriority="high"
+        alt=""
+      />
+      </picture>
+
+    </div>
+
+    <span class="flower-logo-title">КАТАЛОГ ЦВЕТОВ</span>
+
+  </div>
+<div class="cart-card">
+  <div class="cart-top">
+
+    <div>
+
+      <div id="cartCount">
+        0 шт.
+      </div>
+
+      <div id="cartPrice">
+        0 ₽
+      </div>
+
+    </div>
+
+    <button id="openCartBtn">
+      Корзина
+    </button>
+
+  </div>
+
+  <div class="cart-divider"></div>
+
+  <div class="tools-row">
+
+  <div class="search-box">
+
+    <svg
+      class="search-icon"
+      width="26"
+      height="26"
+      viewBox="0 0 26 26"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2.4" />
+      <path d="M15.4 15.4L21 21" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" />
+    </svg>
+
+    <input
+      type="text"
+      id="searchInput"
+      placeholder="Найти..."
+    >
+
+    <button
+      type="button"
+      id="clearSearch"
+      class="clear-search"
+      aria-label="Очистить поиск"
+    ></button>
+  </div>
+
+  <button
+    type="button"
+    id="infoToggle"
+    class="info-tag"
+    aria-label="Важная информация"
+    aria-haspopup="dialog"
+  >
+    <span class="info-lens" aria-hidden="true">
+      <img src="./flower/info.svg?v=2" width="48" height="48" alt="" decoding="async">
+    </span>
+  </button>
+
+
+</div>
+
+<section id="flowerFilters" class="flower-filters" aria-label="Выбор раздела">
+  <details id="flowerCategoryMenu" class="flower-category-menu">
+    <summary id="flowerCategoryToggle" class="flower-category-toggle" aria-controls="flowerCategories" aria-expanded="false">
+      <span id="flowerCategoryName">Все цветы</span>
+      <svg class="flower-menu-chevron" width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </summary>
+    <div class="flower-category-panel">
+      <div id="flowerCategories" class="flower-category-row" aria-label="Разделы"></div>
+    </div>
+  </details>
+  <div id="flowerCategoryLabel" class="flower-category-label" aria-live="polite" hidden></div>
+  <div id="flowerSubtypes" class="flower-subtype-row" aria-label="Подвиды"></div>
+</section>
+
+<div
+  id="searchResultCount"
+  class="search-result-count"
+  aria-live="polite"
+></div>
+
+  </div>
+
+</div>
+
+<button
+  type="button"
+  id="savedOrdersBanner"
+  class="saved-orders-banner"
+  hidden
+>
+  <span class="saved-orders-banner-icon" aria-hidden="true">
+    <img src="./flower/saved-orders-icon.svg" alt="" width="38" height="38" decoding="async">
+  </span>
+  <span class="saved-orders-banner-copy">
+    <span class="saved-orders-banner-title">Сохраненные заказы</span>
+  </span>
+  <span class="saved-orders-banner-actions">
+    <span class="saved-orders-banner-chat">
+      <svg viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M20 11.5a7.5 7.5 0 0 1-8 7.47 8.8 8.8 0 0 1-3.35-.94L4 19.5l1.46-4.17A7.1 7.1 0 0 1 4 11.5a7.5 7.5 0 0 1 8-7.47 7.5 7.5 0 0 1 8 7.47Z"></path>
+      </svg>
+      <strong id="savedOrdersCount" class="saved-orders-banner-count" aria-live="polite">0</strong>
+    </span>
+    <span class="saved-orders-banner-chevron" aria-hidden="true">›</span>
+  </span>
+</button>
+
+<!-- CATALOG -->
+
+<div
+  class="catalog"
+  id="catalog"
+></div>
+
+<div id="catalogEmpty" class="catalog-empty" hidden>
+  <div class="catalog-empty-icon" aria-hidden="true">🌸</div>
+  <strong id="catalogEmptyTitle">Ничего не найдено</strong>
+  <p id="catalogEmptyText">Попробуйте изменить запрос или сбросить фильтры.</p>
+  <button type="button" id="resetCatalogFilters">Сбросить поиск</button>
+</div>
+
+<div
+  id="catalogClosed"
+  class="catalog-closed"
+  style="display:none;"
+>
+
+  <img
+    src="./flower/tulip-mascot.png?v=1"
+    alt="Цветочек"
+    loading="lazy"
+    decoding="async"
+  >
+
+  <h2>
+    Сезон завершен!
+  </h2>
+
+  <p>
+    Спасибо за интерес к каталогу
+  </p>
+
+  <p class="season-text">
+    До скорой встречи 🌱
+  </p>
+
+  <a
+    id="catalogPdfLink"
+    class="catalog-pdf-link"
+    href="#"
+    target="_blank"
+    rel="noopener"
+  >
+    Посмотреть каталог PDF
+  </a>
+
+</div>
+  <!-- CART -->
+
+  <div
+    class="cart-modal"
+    id="cartModal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="cartTitle"
+    aria-hidden="true"
+  >
+
+  <button
+    type="button"
+    class="popup-back"
+    id="cartBackBtn"
+    aria-label="Вернуться в каталог"
+  >
+    <svg
+      width="26"
+      height="26"
+      viewBox="0 0 26 26"
+      aria-hidden="true"
+    >
+      <path
+        d="M15 18L9 12L15 6"
+        fill="none"
+        stroke="white"
+        stroke-width="3.2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  </button>
+
+<div class="cart-box">
+
+  <div class="cart-heading">
+    <div class="cart-title" id="cartTitle">Корзина</div>
+    <button id="clearCartBtn" class="cart-clear-btn" type="button" aria-label="Очистить корзину" aria-haspopup="dialog" aria-controls="clearCartDialog" title="Очистить корзину" hidden>
+      <svg viewBox="0 0 48 48" width="32" height="32" aria-hidden="true" fill="none">
+        <path d="M16 10V7a3 3 0 0 1 3-3h9a3 3 0 0 1 3 3v3" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+        <rect x="6" y="10" width="35" height="7" rx="2.5" fill="currentColor"/>
+        <path d="M9 19h29l-3 23H15a3 3 0 0 1-3-2.7L9 19Z" fill="currentColor"/>
+        <path d="m17 24 1.3 12M24 24v12M31 24l-1.3 12" stroke="#fffafc" stroke-width="2.6" stroke-linecap="round"/>
+        <path d="m31 27 5 5 5-5 4 4-5 5 5 5-4 4-5-5-5 5-4-4 5-5-5-5Z" fill="#faeaf0" stroke="#faeaf0" stroke-width="5" stroke-linejoin="round"/>
+        <path d="m31 27 5 5 5-5 4 4-5 5 5 5-4 4-5-5-5 5-4-4 5-5-5-5Z" fill="#fffafc" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
+      </svg>
+    </button>
+  </div>
+
+  <section id="cartRemovalNotice" class="cart-removal-notice" aria-label="Изменения корзины" hidden>
+    <div role="status" aria-live="polite" aria-atomic="true">
+      <strong>Недоступные сорта удалены</strong>
+      <ul id="cartRemovalList"></ul>
+      <p>Сумма пересчитана. Проверьте состав</p>
+    </div>
+    <button id="dismissCartRemovalNotice" type="button" aria-label="Закрыть уведомление об изменениях корзины" title="Закрыть"><span aria-hidden="true">×</span></button>
+  </section>
+
+  <div
+    class="cart-items"
+    id="cartItems"
+  ></div>
+
+  <div class="cart-footer">
+
+    <div>
+
+      <div id="cartFooterCount">
+        0 шт.
+      </div>
+
+      <div id="cartFooterPrice">
+        0 ₽
+      </div>
+
+    </div>
+
+    <button id="checkoutBtn" type="button" disabled>
+      Оформить
+    </button>
+
+  </div>
+
+</div>
+
+
+  </div>
+
+  <dialog id="clearCartDialog" class="cart-clear-dialog" role="alertdialog" aria-labelledby="clearCartTitle" aria-describedby="clearCartDescription">
+    <h2 id="clearCartTitle">Очистить корзину?</h2>
+    <p id="clearCartDescription">Все выбранные сорта будут удалены из корзины.</p>
+    <div class="cart-clear-actions">
+      <button id="clearCartNo" type="button" autofocus>Нет</button>
+      <button id="clearCartYes" type="button">Да</button>
+    </div>
+  </dialog>
+
+  <!-- CHECKOUT -->
+
+  <div
+    class="checkout-modal"
+    id="checkoutModal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="checkoutTitle"
+    aria-hidden="true"
+  >
+
+  <button
+  type="button"
+  class="popup-back"
+  id="checkoutBackBtn"
+  aria-label="Вернуться в корзину"
+>
+  <svg
+    width="26"
+    height="26"
+    viewBox="0 0 26 26"
+    aria-hidden="true"
+  >
+    <path
+      d="M15 18L9 12L15 6"
+      fill="none"
+      stroke="white"
+      stroke-width="3.2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+  </svg>
+</button>
+
+
+<div class="checkout-box">
+
+  
+
+  <div class="checkout-title" id="checkoutTitle">
+    Оформление заказа
+  </div>
+
+ <div class="checkout-field" id="clientNameField">
+  <label class="visually-hidden" for="clientName">Имя и фамилия</label>
+ <input
+  type="text"
+  id="clientName"
+  placeholder="Имя и Фамилия"
+  autocomplete="name"
+  aria-describedby="clientNameError"
+/>
+  <div id="clientNameError" class="field-error" aria-live="polite"></div>
+ </div>
+ 
+
+  <div class="checkout-field" id="clientPhoneField">
+   <label class="visually-hidden" for="clientPhone">Номер телефона</label>
+  <input
+  type="tel"
+  id="clientPhone"
+  placeholder="9991234567"
+  value="+7"
+  inputmode="tel"
+  autocomplete="tel"
+  aria-describedby="clientPhoneError"
+/>
+   <div id="clientPhoneError" class="field-error" aria-live="polite"></div>
+  </div>
+
+
+<fieldset class="receiving-method" id="receivingMethodField">
+  <legend>Получение</legend>
+  <div class="receiving-switch">
+    <label class="receiving-choice">
+      <input type="radio" name="receivingMethod" id="receivingPickup" value="pickup" checked>
+      <span class="receiving-choice-face">Самовывоз</span>
+    </label>
+    <label class="receiving-choice">
+      <input type="radio" name="receivingMethod" id="receivingShipping" value="shipping">
+      <span class="receiving-choice-face">Отправка</span>
+    </label>
+  </div>
+  <p class="receiving-note" id="receivingPickupNote">Адрес и время сообщу перед раздачей.</p>
+  <div class="receiving-shipping" id="receivingShippingDetails" hidden>
+    <div class="checkout-field">
+      <label class="visually-hidden" for="receivingCity">Город</label>
+      <input
+        type="text"
+        id="receivingCity"
+        placeholder="Город"
+        autocomplete="address-level2"
+        maxlength="120"
+        aria-describedby="receivingCityError receivingShippingNote"
+        disabled
+      />
+      <div id="receivingCityError" class="field-error" aria-live="polite"></div>
+    </div>
+    <p class="receiving-note" id="receivingShippingNote">Способ и стоимость отправки согласуем отдельно. Отправка не входит в сумму заказа.</p>
+  </div>
+</fieldset>
+  <div id="orderSubmitError" class="order-submit-error" role="alert" hidden>
+    Сервер не ответил. Корзина сохранена — нажмите «Повторить».
+  </div>
+  <button id="removeUnavailableOrderItems" type="button" hidden>Удалить недоступное</button>
+  <div class="checkout-footer">
+  <button id="createOrderBtn" type="button">
+    Создать заказ
+  </button>
+</div>
+
+</div>
+
+
+  </div>
+
+ <!-- SHEET -->
+
+<!-- НАЙДЕН КЛИЕНТ -->
+
+<div
+  class="client-modal"
+  id="clientModal"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="clientFoundTitle"
+  aria-hidden="true"
+>
+
+  <div class="client-modal-box">
+
+    <div class="client-found-title" id="clientFoundTitle">
+       Найден предыдущий заказ
+    </div>
+
+    <div class="client-divider">
+
+  <div class="client-divider-line"></div>
+
+  <div class="client-divider-flower">
+    🌸
+  </div>
+
+  <div class="client-divider-line"></div>
+
+</div>
+
+    <div id="clientFoundInfo"></div>
+
+    <div class="client-found-buttons">
+
+    <button id="newOrderBtn" type="button">
+
+  <svg class="btn-icon" viewBox="0 0 48 48" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+    <defs>
+      <linearGradient id="flowerNewPaper" x1="0" y1="0" x2="1" y2="1">
+        <stop stop-color="#fffef9"/>
+        <stop offset="1" stop-color="#dce8cb"/>
+      </linearGradient>
+      <linearGradient id="flowerNewBadge" x1="0" y1="0" x2="0" y2="1">
+        <stop stop-color="#fff4cc"/>
+        <stop offset="1" stop-color="#e4bd72"/>
+      </linearGradient>
+    </defs>
+    <path d="M10 6h17l10 10v23a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4V10a4 4 0 0 1 4-4Z" fill="#263e30" opacity=".25" transform="translate(0 1.5)"/>
+    <path d="M10 4h17l10 10v23a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4Z" fill="url(#flowerNewPaper)" stroke="#fffdf5" stroke-width="1.5"/>
+    <path d="M27 4v8a2 2 0 0 0 2 2h8Z" fill="#b6cba3" stroke="#9ab18a" stroke-width="1.2"/>
+    <path d="M13 18h15m-15 6h11m-11 6h7" stroke="#6b815e" stroke-width="2.5"/>
+    <circle cx="35" cy="35" r="11" fill="url(#flowerNewBadge)" stroke="#fff5d5" stroke-width="1.5"/>
+    <path d="M35 30v10m-5-5h10" stroke="#4d6444" stroke-width="3"/>
+  </svg>
+
+  <div class="btn-text">
+
+    <div class="btn-title">
+      Новый заказ
+    </div>
+
+    <div class="btn-subtitle">
+      Создать отдельный заказ
+    </div>
+
+  </div>
+
+</button>
+
+
+<button id="addonOrderBtn" type="button">
+
+  <svg class="btn-icon" viewBox="0 0 48 48" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+    <defs>
+      <linearGradient id="flowerAddonBack" x1="0" y1="0" x2="1" y2="1">
+        <stop stop-color="#e6edda"/>
+        <stop offset="1" stop-color="#a8bd98"/>
+      </linearGradient>
+      <linearGradient id="flowerAddonPaper" x1="0" y1="0" x2="1" y2="1">
+        <stop stop-color="#fffefb"/>
+        <stop offset="1" stop-color="#e8eedc"/>
+      </linearGradient>
+      <linearGradient id="flowerAddonBadge" x1="0" y1="0" x2="0" y2="1">
+        <stop stop-color="#91a984"/>
+        <stop offset="1" stop-color="#476140"/>
+      </linearGradient>
+    </defs>
+    <rect x="13" y="3" width="27" height="34" rx="5" fill="url(#flowerAddonBack)" stroke="#7e9773" stroke-width="1.5"/>
+    <rect x="5" y="9" width="28" height="34" rx="5" fill="#536b47" opacity=".15" transform="translate(0 1.5)"/>
+    <rect x="5" y="9" width="28" height="34" rx="5" fill="url(#flowerAddonPaper)" stroke="#a4b797" stroke-width="1.5"/>
+    <path d="M12 17h14m-14 6h14m-14 6h9" stroke="#6b815e" stroke-width="2.5"/>
+    <circle cx="35" cy="35" r="11" fill="url(#flowerAddonBadge)" stroke="#f7faec" stroke-width="1.5"/>
+    <path d="M35 30v10m-5-5h10" stroke="#fffdf4" stroke-width="3"/>
+  </svg>
+
+  <div class="btn-text">
+
+    <div class="btn-title">
+      Дозаказать
+    </div>
+
+    <div class="btn-subtitle">
+      Добавить к существующему
+    </div>
+
+  </div>
+
+</button>
+
+    </div>
+
+  </div>
+
+</div>
+
+<!-- ВЫБОР ЗАКАЗА ДЛЯ ДОЗАКАЗА -->
+
+<div
+  class="client-modal"
+  id="orderSelectModal"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="orderSelectTitle"
+  aria-hidden="true"
+>
+
+  <div class="client-modal-box">
+
+    <div class="client-found-title" id="orderSelectTitle">
+      🌸 Выберите заказ
+    </div>
+
+    <div
+      style="
+        text-align:center;
+        margin:10px 0 18px;
+        color:#7b6d5f;
+      "
+    >
+      Для какого заказа добавить цветы?
+    </div>
+
+    <div id="orderSelectList"></div>
+
+    <button
+      id="closeOrderSelectBtn"
+      class="order-label-btn"
+      type="button"
+      style="
+        margin-top:18px;
+        background:#b8b1ab;
+      "
+    >
+      Отмена
+    </button>
+
+  </div>
+
+</div>
+
+
+<!-- НАЗВАНИЕ ЗАКАЗА -->
+
+<div
+  class="client-modal"
+  id="orderLabelModal"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="orderLabelTitle"
+  aria-hidden="true"
+>
+  <div class="client-modal-box">
+
+    <button
+      type="button"
+      id="closeOrderLabelModal"
+      class="modal-close"
+      aria-label="Вернуться к найденному заказу"
+    >
+      ✕
+    </button>
+
+    <div class="order-label-title" id="orderLabelTitle">
+      🌷 Новый заказ
+    </div>
+
+    <div class="order-label-caption">
+      <label for="orderLabelInput">Название заказа</label>
+    </div>
+
+    <input
+      type="text"
+      id="orderLabelInput"
+      class="order-label-input"
+      placeholder="Оставить пустым"
+    >
+
+    <div class="order-label-hint">
+      <strong>Например:</strong>
+
+      <ul>
+        <li>Для себя</li>
+        <li>Для подруги</li>
+        <li>Для соседки</li>
+        <li>Для коллеги</li>
+        <li>Для Марины/Оли/Лены</li>
+      </ul>
+    </div>
+
+    <div class="checkout-footer order-label-footer">
+      <button
+        type="button"
+        id="createLabeledOrderBtn"
+        class="order-label-btn"
+      >
+        Создать заказ
+      </button>
+    </div>
+
+  </div>
+</div>
+
+
+<div
+  class="saved-orders-modal"
+  id="savedOrdersModal"
+  aria-hidden="true"
+>
+  <div
+    class="saved-orders-box"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="savedOrdersTitle"
+  >
+    <div class="saved-orders-header">
+      <button
+        type="button"
+        id="closeSavedOrdersBtn"
+        class="saved-orders-back"
+        aria-label="Закрыть сохранённые заказы"
+      >
+        <svg viewBox="0 0 26 26" aria-hidden="true">
+          <path d="M19 12H5M12 19l-7-7 7-7"></path>
+        </svg>
+      </button>
+      <h2 id="savedOrdersTitle">Сохранённые заказы</h2>
+    </div>
+    <p class="saved-orders-hint">Откройте заказ для просмотра или чат — для связи с продавцом.</p>
+    <div class="flower-saved-toolbar">
+      <button id="retryPendingOrderBtn" type="button" class="flower-order-secondary" hidden>Проверить отправку заказа</button>
+    </div>
+
+    <div id="savedOrdersList" class="saved-orders-list"></div>
+  </div>
+</div>
+
+<div
+  class="sheet-modal"
+  id="sheetModal"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="sheetTitle"
+  aria-hidden="true"
+>
+
+<div
+  class="sheet-box"
+  id="sheetBox"
+>
+
+<div class="sheet-header">
+
+  <div class="sheet-header-main">
+
+    <div class="sheet-brand">
+      🌷 КАТАЛОГ ЦВЕТОВ
+    </div>
+
+    <div class="sheet-logo" id="sheetTitle">
+      КАРТОЧКА ЗАКАЗА
+    </div>
+
+  </div>
+
+  <div class="sheet-total-block">
+
+    <div class="sheet-total" id="sheetTotal">
+      0 ₽
+    </div>
+
+    <div
+      class="sheet-total-caption"
+      id="sheetTotalCaption"
+      hidden
+    >
+      дозаказ
+    </div>
+
+  </div>
+
+  <div class="sheet-meta">
+
+    <div class="sheet-subtitle" id="sheetDate"></div>
+
+    <div class="sheet-order-label" id="sheetOrderLabel"></div>
+
+  </div>
+
+</div>
+
+  <div class="sheet-client-block">
+    <div
+      class="sheet-client"
+      id="sheetClient"
+    ></div>
+
+  </div>
+
+  <p id="sheetSyncState" class="flower-sheet-notice" hidden></p>
+<div class="sheet-list-heading">
+  <span>Состав заказа</span>
+  <span>Кол-во</span>
+</div>
+  <div
+    class="sheet-items"
+    id="sheetItems"
+  ></div>
+
+  <div
+    class="sheet-grand-total"
+    id="sheetGrandTotal"
+    hidden
+  >
+    <span>ВСЕГО В ЗАКАЗЕ</span>
+    <strong id="sheetGrandTotalValue">0 ₽</strong>
+  </div>
+
+  <div class="sheet-bottom">
+
+    <div>
+      ИТОГО
+    </div>
+
+    <div id="sheetTotalItems">
+      0 шт.
+    </div>
+
+  </div>
+
+  <div class="sheet-message">
+    <strong>Заказ сформирован 🌷</strong>
+    <p>Пожалуйста, отправьте карточку заказа продавцу.</p>
+    <p class="sheet-contact">Контакт: +7 999 121-08-77</p>
+  </div>
+
+  <div class="sheet-buttons">
+  <button
+    type="button"
+    id="saveBtn"
+    class="flower-order-primary"
+  >
+    <span>Отправить заказ</span>
+
+    <svg
+      class="sheet-send-arrow"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d="M3 12H21M14 5L21 12L14 19"
+        stroke="currentColor"
+        stroke-width="2.4"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  </button>
+</div>
+  <div
+    id="savedSheetActions"
+    class="saved-sheet-actions"
+    hidden
+  >
+    <button type="button" id="saveSavedOrderBtn">
+      Сохранить в галерею
+    </button>
+    <button type="button" id="closeSavedOrderCardBtn" class="secondary">
+      Закрыть
+    </button>
+  </div>
+  
+
+</div>
+
+</div>
+
+<!-- CHANNEL CHOICE: MAX OR INTERNAL ORDER CHAT -->
+<div
+  id="shareChannelModal"
+  class="order-chat-overlay share-channel-modal"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="shareChannelTitle"
+  aria-hidden="true"
+  hidden
+>
+  <section class="share-channel-sheet">
+    <div class="order-chat-handle" aria-hidden="true"></div>
+    <button type="button" id="closeShareChannel" class="order-chat-close" aria-label="Закрыть">×</button>
+    <p class="order-chat-eyebrow">ЗАКАЗ СОХРАНЁН</p>
+    <h2 id="shareChannelTitle">Куда отправить заказ?</h2>
+    <button type="button" id="chooseInternalChat" class="share-channel-option chat-option">
+      <span class="share-channel-icon chat-mark" aria-hidden="true"><img src="./flower/chat-icon.svg" alt=""></span>
+      <span><strong>Внутренний чат</strong><small>Откроется чат по заказу с продавцом прямо в каталоге</small></span>
+      <b aria-hidden="true">›</b>
+    </button>
+    <button type="button" id="chooseMaxChannel" class="share-channel-option max-option">
+      <span class="share-channel-icon max-mark" aria-hidden="true"><img src="./max-icon.png" alt=""></span>
+      <span><strong>MAX</strong><small>Отправить карточку продавцу в MAX</small></span>
+      <b aria-hidden="true">›</b>
+    </button>
+    <p id="shareChannelError" class="order-chat-inline-error" hidden></p>
+  </section>
+</div>
+
+<!-- ONE ORDER = ONE CLIENT ↔ SELLER CHAT -->
+<div
+  id="orderChatModal"
+  class="order-chat-overlay"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="orderChatTitle"
+  aria-hidden="true"
+  hidden
+>
+  <section class="order-chat-sheet">
+    <header class="order-chat-header">
+      <button type="button" id="closeOrderChat" class="order-chat-back" aria-label="Назад">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M19 12H5M12 19l-7-7 7-7"></path>
+        </svg>
+      </button>
+      <div class="order-chat-heading">
+        <h2 id="orderChatTitle">Чат по заказу</h2>
+        <span id="orderChatCustomer"></span>
+      </div>
+      <strong id="orderChatStatus" class="order-chat-status" hidden></strong>
+    </header>
+    <div class="order-chat-privacy"><span aria-hidden="true">🔒</span><span>Переписку по заказу видят только покупатель и продавец.</span></div>
+    <div id="orderChatError" class="order-chat-error" role="alert" hidden></div>
+    <div id="orderChatLoading" class="order-chat-loading" role="status" aria-label="Открываем чат"><span aria-hidden="true">●</span><span aria-hidden="true">●</span><span aria-hidden="true">●</span></div>
+    <aside id="orderChatMaxWarning" class="order-chat-max-warning" hidden>
+      <strong>Вы выбрали общение через MAX</strong>
+      <span>Если переписка с продавцом уже началась в MAX, создавать второй чат здесь необязательно.</span>
+      <div>
+        <button type="button" id="orderChatMaxBack">Вернуться</button>
+        <button type="button" id="orderChatMaxContinue">Продолжить здесь</button>
+      </div>
+    </aside>
+    <div id="orderChatMessages" class="order-chat-messages" aria-live="polite"></div>
+    <div id="orderChatFilePreview" class="order-chat-file-preview" hidden>
+      <span id="orderChatFileName"></span>
+      <button type="button" id="removeOrderChatFile" aria-label="Убрать файл">×</button>
+    </div>
+    <div id="orderChatQuotaRow" class="order-chat-quota" hidden><span id="orderChatQuota"></span></div>
+    <form id="orderChatComposer" class="order-chat-composer">
+      <button type="button" id="orderChatAttachButton" class="order-chat-attach" aria-label="Прикрепить чек или изображение"><span aria-hidden="true">+</span></button>
+      <input id="orderChatFile" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" hidden>
+      <textarea id="orderChatInput" rows="1" maxlength="2000" placeholder="Введите сообщение…" aria-label="Сообщение"></textarea>
+      <button type="submit" id="sendOrderChatMessage" class="order-chat-send" aria-label="Отправить">➤</button>
+    </form>
+  </section>
+  <div id="orderChatAttachmentViewer" class="chat-attachment-viewer" role="dialog" aria-modal="true" aria-labelledby="orderChatAttachmentTitle" aria-hidden="true" hidden>
+    <section class="chat-attachment-viewer-panel">
+      <header class="chat-attachment-viewer-header">
+        <h3 id="orderChatAttachmentTitle">Вложение</h3>
+        <button type="button" id="closeOrderChatAttachment" class="chat-attachment-viewer-close" aria-label="Закрыть вложение">×</button>
+      </header>
+      <div id="orderChatAttachmentContent" class="chat-attachment-viewer-content"></div>
+      <div class="chat-attachment-viewer-actions">
+        <a id="orderChatAttachmentOpen" target="_blank" rel="noopener noreferrer" hidden>Открыть</a>
+        <a id="orderChatAttachmentDownload" download hidden>Скачать</a>
+      </div>
+    </section>
+  </div>
+</div>
+
+
+<!-- ORDER RESTORATION WITHOUT AN ACCOUNT -->
+<div
+  id="restoreOrderModal"
+  class="order-chat-overlay"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="restoreOrderTitle"
+  aria-hidden="true"
+  hidden
+>
+  <section class="restore-order-sheet">
+    <div class="order-chat-handle" aria-hidden="true"></div>
+    <button type="button" id="closeRestoreOrder" class="order-chat-close" aria-label="Закрыть">×</button>
+    <p class="order-chat-eyebrow">БЕЗ РЕГИСТРАЦИИ</p>
+    <h2 id="restoreOrderTitle">Восстановление заказа</h2>
+    <label for="restoreOrderId">Номер заказа</label>
+    <input id="restoreOrderId" type="text" autocomplete="off" spellcheck="false" placeholder="27000">
+    <label for="restoreOrderPhone">Номер телефона</label>
+    <input id="restoreOrderPhone" type="tel" inputmode="tel" autocomplete="tel" value="+7" placeholder="+7 (___) ___-__-__">
+    <div id="restoreOrderProof" hidden>
+      <label for="restoreOrderCode">Подтвердите доступ</label>
+      <input id="restoreOrderCode" type="password" autocomplete="off" spellcheck="false" aria-describedby="restoreOrderHint restoreOrderError">
+      <p id="restoreOrderHint" class="flower-restore-hint">На другом устройстве потребуется подтверждение доступа. Если у вас нет ранее сохранённого кода, обратитесь к продавцу.</p>
+    </div>
+    <button type="button" id="restoreOrderSubmit" class="restore-order-submit">Восстановить</button>
+    <p id="restoreOrderError" class="order-chat-inline-error" hidden></p>
+  </section>
+</div>
+
+<!-- POPUP -->
+
+<div
+  class="popup"
+  id="popup"
+
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="popupTitle"
+  aria-hidden="true"
+>
+  <button
+  type="button"
+  class="popup-back"
+  id="popupBack"
+  aria-label="Закрыть карточку сорта"
+>
+  <svg
+    width="26"
+    height="26"
+    viewBox="0 0 26 26"
+    aria-hidden="true"
+  >
+    <path
+      d="M15 18L9 12L15 6"
+      fill="none"
+      stroke="white"
+      stroke-width="3.2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+  </svg>
+</button>
+
+  <div class="popup-box">
+
+    <img
+      id="popupImage"
+      class="popup-image"
+    />
+
+    <div class="popup-content">
+
+      <div
+        id="popupTitle"
+        class="popup-title"
+      ></div>
+
+      <div
+        id="popupFeatures"
+        class="popup-features"
+      ></div>
+
+      <div
+        id="popupDescription"
+        class="popup-description"
+      ></div>
+
+      <div id="flowerPurchase" class="flower-purchase"></div>
+    </div> <!-- popup-content -->
+</div> <!-- popup-box -->
+</div> <!-- popup -->
+
+</div> <!-- app -->
+
+<footer class="legal-links" aria-label="Правовая информация">
+  <a class="legal-footnote" href="privacy.html">Политика конфиденциальности</a>
+</footer>
+
+
+
+
+
+<button id="backToTopBtn" class="back-to-top" type="button" aria-label="Вернуться наверх">↑</button>
+
+
+
+<aside id="flowerMiniCart" class="flower-mini-cart" aria-label="Корзина быстрого доступа" hidden>
+  <div class="flower-mini-summary"><span id="flowerMiniCount">0 шт.</span><span aria-hidden="true">·</span><strong id="flowerMiniPrice">0 ₽</strong></div>
+  <button id="flowerMiniCartButton" type="button">Корзина <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+</aside>
+
+<dialog id="flowerDataDialog" class="flower-data-dialog" aria-labelledby="flowerDataTitle">
+  <header><h2 id="flowerDataTitle">Важная информация</h2><button id="closeFlowerData" type="button" aria-label="Закрыть информацию">×</button></header>
+  <div id="flowerDemoDataActions">
+    <button id="downloadFlowerCSV" type="button">Скачать таблицу</button>
+    <label class="flower-upload" for="flowerCSV">Загрузить таблицу<input id="flowerCSV" type="file" accept=".csv,.tsv,text/csv" class="visually-hidden"></label>
+    <button id="restoreFlowerDemo" type="button">Вернуть пример</button>
+  </div>
+  <button id="flowerRestoreOrderBtn" type="button" class="flower-order-secondary" hidden>Восстановить заказ</button>
+  <button id="flowerRetryOrderBtn" type="button" class="flower-order-secondary" hidden>Проверить отправку заказа</button>
+  <p id="flowerDataStatus" role="status"></p>
+</dialog>
+
+
+
+
+
+
+
+
+
+
+<script src="./script.js?v=20261209-5ee93493"></script>
+
+</body>
+
+</html>

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#bca9ce"/>
+      <stop offset=".48" stop-color="#9984ad"/>
+      <stop offset="1" stop-color="#6c587f"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#f3e7fa"/>
+      <stop offset="1" stop-color="#6d5a82"/>
+    </linearGradient>
+    <linearGradient id="light" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity=".53"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="18" fill="url(#glass)" stroke="url(#edge)" stroke-width="2"/>
+  <path d="M5 22V20.5A15.5 15.5 0 0 1 20.5 5h23A15.5 15.5 0 0 1 59 20.5V22C39 11 22 17 5 22Z" fill="url(#light)"/>
+  <path d="M12.5 31.5c0-10.2 8.6-17.5 19.5-17.5s19.5 7.3 19.5 17.5S42.9 49 32 49c-2.8 0-5.5-.5-7.9-1.5l-8.5 4 2.2-8.4a16.2 16.2 0 0 1-5.3-11.6Z" fill="#655173" opacity=".23" transform="translate(0 1.5)"/>
+  <path d="M12.5 31.5c0-10.2 8.6-17.5 19.5-17.5s19.5 7.3 19.5 17.5S42.9 49 32 49c-2.8 0-5.5-.5-7.9-1.5l-8.5 4 2.2-8.4a16.2 16.2 0 0 1-5.3-11.6Z" fill="#fffdfc" stroke="#f8f2f9" stroke-width="1.4" stroke-linejoin="round"/>
+  <g fill="#8a719f">
+    <circle cx="23" cy="31.5" r="2.7"/>
+    <circle cx="32" cy="31.5" r="2.7"/>
+    <circle cx="41" cy="31.5" r="2.7"/>
+  </g>
+</svg>

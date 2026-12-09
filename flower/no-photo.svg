@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" role="img" aria-labelledby="title">
+  <title id="title">Фото сорта отсутствует</title>
+  <rect width="320" height="320" fill="#e7ecdd"/>
+  <rect x="8" y="8" width="304" height="304" rx="18" fill="#f1f3e9" stroke="#d2dcc6" stroke-width="2"/>
+  <g transform="translate(0 12)" fill="none" stroke="#8a9b7d" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M88 104h43l13-19h33l13 19h42c7 0 13 6 13 13v82c0 7-6 13-13 13H88c-7 0-13-6-13-13v-82c0-7 6-13 13-13z"/>
+    <circle cx="160" cy="157" r="32"/>
+    <path d="M213 122h13"/>
+  </g>
+</svg>

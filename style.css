@@ -11256,6 +11256,7 @@ color: #35472d;
   max-width: 100%;
   min-height: 48px;
   margin: 19px auto 0;
+  padding: 10px 17px;
   border: 1px solid #a6b58c;
   border-radius: 17px;
   background: radial-gradient(ellipse at 88% 7%, #dbc6ee55, transparent 55%),
@@ -11283,3 +11284,91 @@ color: #35472d;
 #catalogClosed #catalogPdfLink:active { transform: scale(.97); }
 #catalogClosed #catalogPdfLink:focus-visible { outline: 3px solid #758f5c80; outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) { #catalogClosed #catalogPdfLink { transition: none; } }
+
+/* Botanical Edge-to-Edge — системная область продолжает фон каталога. */
+:root {
+  --flower-safe-top: env(safe-area-inset-top, 0px);
+  --flower-safe-right: env(safe-area-inset-right, 0px);
+  --flower-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --flower-safe-left: env(safe-area-inset-left, 0px);
+}
+html {
+  min-height: 100%;
+  background-color: var(--color-bg);
+  background-image: var(--flower-page-light);
+  background-repeat: no-repeat;
+}
+body {
+  background: transparent;
+  padding-top: var(--flower-safe-top);
+  padding-right: var(--flower-safe-right);
+  padding-left: var(--flower-safe-left);
+}
+/* Защитный фон под часами и камерой при прокрутке; без перехвата касаний. */
+@media (display-mode: standalone) {
+  html { background-attachment: fixed; }
+  html::before {
+    content: "";
+    position: fixed;
+    inset: 0 0 auto;
+    height: var(--flower-safe-top);
+    background-color: var(--color-bg);
+    background-image: var(--flower-page-light);
+    background-repeat: no-repeat;
+    pointer-events: none;
+    z-index: 9998;
+  }
+}
+/* Полноэкранные окна: не помещаем кнопки за системные индикаторы. */
+.cart-modal, .checkout-modal, .popup, .saved-orders-modal {
+  padding-top: calc(50px + var(--flower-safe-top));
+  padding-right: max(14px, var(--flower-safe-right));
+  padding-bottom: max(14px, var(--flower-safe-bottom));
+  padding-left: max(14px, var(--flower-safe-left));
+}
+@media (min-width: 431px) {
+  .saved-orders-modal { padding-top: max(14px, var(--flower-safe-top)); }
+}
+.popup-back {
+  top: calc(18px + var(--flower-safe-top));
+  left: max(calc(18px + var(--flower-safe-left)), calc(50% - 282px));
+}
+.client-modal {
+  padding: max(12px, var(--flower-safe-top)) max(12px, var(--flower-safe-right))
+    max(12px, var(--flower-safe-bottom)) max(12px, var(--flower-safe-left));
+}
+.client-modal-box {
+  max-height: calc(100dvh - max(12px, var(--flower-safe-top)) - max(12px, var(--flower-safe-bottom)));
+}
+#sheetModal {
+  padding-right: max(12px, var(--flower-safe-right));
+  padding-left: max(12px, var(--flower-safe-left));
+}
+.toast { top: calc(20px + var(--flower-safe-top)); }
+.back-to-top { bottom: calc(18px + var(--flower-safe-bottom)); }
+@media (max-width: 420px) {
+  .back-to-top { bottom: calc(14px + var(--flower-safe-bottom)); }
+}
+.flower-mini-cart-visible .back-to-top {
+  bottom: calc(94px + var(--flower-safe-bottom));
+}
+
+/* Botanical Season Glass — PDF button, single-line on mobile. */
+#catalogClosed #catalogPdfLink {
+  width: min(286px, 100%);
+  max-width: 100%;
+  white-space: nowrap;
+  padding-inline: 12px;
+  gap: 8px;
+  font-size: clamp(13px, 3.8vw, 15px);
+}
+@media (max-width: 360px) {
+  #catalogClosed #catalogPdfLink {
+    padding-inline: 8px;
+    gap: 6px;
+  }
+  #catalogClosed #catalogPdfLink::before {
+    flex-basis: 18px;
+    height: 18px;
+  }
+}

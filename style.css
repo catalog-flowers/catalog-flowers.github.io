@@ -11188,3 +11188,99 @@ color: #35472d;
   }
   .logo-flower-wrap.crystal-touch.is-crystal-glint::after { animation: none; }
 }
+
+/* Botanical Iridescent Glass — Season closed. Scoped to this screen only. */
+#catalogClosed.catalog-closed {
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  overflow: hidden;
+  width: min(440px, calc(100% - 24px));
+  margin: 20px auto 28px;
+  padding: 27px 19px 25px;
+  border: 1px solid #a6b58c;
+  border-radius: 30px;
+  text-align: center;
+  background: radial-gradient(ellipse at 92% 3%, #d8c0eb63, transparent 56%),
+    radial-gradient(ellipse at 5% 10%, #fff8dcb8, transparent 58%),
+    linear-gradient(160deg, #fcfaf0 0%, #f0f2e3 42%, #dce5c7 100%);
+  box-shadow: inset 0 0 0 3px #ffffffb3, inset 0 0 0 5px #dce5c578,
+    inset 0 8px 12px #ffffff70, inset 0 -10px 20px #738b4929,
+    0 3px 5px #53694b20, 0 8px 18px #53694b26;
+}
+#catalogClosed.catalog-closed::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 9px;
+  left: 10px;
+  width: 68%;
+  height: 45px;
+  border-radius: 22px 0 0 0;
+  background: linear-gradient(164deg, #ffffffeb, #ffffff70 48%, #ffffff00 76%);
+  clip-path: polygon(0 90%, 0 45%, 5% 18%, 13% 5%, 100% 0, 60% 20%, 30% 43%, 10% 70%, 3% 100%);
+  pointer-events: none;
+}
+#catalogClosed.catalog-closed img {
+  display: block;
+  width: 128px;
+  max-width: 46%;
+  height: auto;
+  margin: 0 auto 13px;
+  filter: drop-shadow(0 5px 7px #53694b25);
+}
+#catalogClosed.catalog-closed h2 {
+  margin: 0 0 8px;
+  color: #53694b;
+  font-size: clamp(24px, 6.7vw, 29px);
+  line-height: 1.16;
+  font-weight: 800;
+  letter-spacing: -.5px;
+  text-shadow: 0 1px 0 #ffffffc0;
+}
+#catalogClosed.catalog-closed p {
+  margin: 6px 0;
+  color: #776e60;
+  font-size: 15px;
+  line-height: 1.45;
+  font-weight: 600;
+}
+#catalogClosed.catalog-closed .season-text { color: #668056; }
+#catalogClosed #catalogPdfLink {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 48px;
+  margin: 19px auto 0;
+  padding: 10px 17px;
+  border: 1px solid #a6b58c;
+  border-radius: 17px;
+  background: radial-gradient(ellipse at 88% 7%, #dbc6ee55, transparent 55%),
+    radial-gradient(ellipse at 12% 0%, #ffffff60, transparent 48%),
+    linear-gradient(160deg, #aabd8e, #7d9868 40%, #4f7043 78%, #435e38);
+  box-shadow: inset 0 0 0 1px #ffffff9e, inset 0 2px 2px #ffffffbe,
+    inset 0 -4px 7px #2b482c40, 0 3px 5px #40553a26, 0 5px 10px #40553a24;
+  color: #fffef9;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0;
+  text-shadow: 0 1px 2px #30492c70;
+  text-decoration: none;
+  transition: transform .15s ease, filter .15s ease;
+  touch-action: manipulation;
+}
+#catalogClosed #catalogPdfLink::before {
+  content: "";
+  flex: 0 0 21px;
+  height: 21px;
+  background: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fffef9' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z M14 3v6h5 M8 13h8 M8 17h6'/%3E%3C/svg%3E");
+}
+@media (hover: hover) { #catalogClosed #catalogPdfLink:hover { filter: brightness(1.05); } }
+#catalogClosed #catalogPdfLink:active { transform: scale(.97); }
+#catalogClosed #catalogPdfLink:focus-visible { outline: 3px solid #758f5c80; outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { #catalogClosed #catalogPdfLink { transition: none; } }

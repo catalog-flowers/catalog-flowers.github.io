@@ -7889,3 +7889,74 @@ document.addEventListener("click", (e) => {
   initProductNumbers();
 })();
 ;
+
+/* Botanical Crystal Touch — isolated from catalogue, cart and chat logic. */
+(() => {
+  function initCrystalTouch() {
+    const image = document.getElementById('logoFlower');
+    const tile = image?.closest('.logo-flower-wrap');
+    if (!tile || tile.classList.contains('crystal-touch')) return;
+    tile.classList.add('crystal-touch');
+    tile.setAttribute('role', 'button');
+    tile.setAttribute('aria-label', 'Коснуться стеклянного тюльпана');
+    tile.tabIndex = 0;
+    image.draggable = false;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let pointer = null, startX = 0, startY = 0, key = null;
+    const clamp = (n, limit) => Math.max(-limit, Math.min(limit, n));
+    const enabled = () => !reduced.matches && !tile.closest('.season-closed') && !document.getElementById('loadingScreen');
+    function pose(x = 0, y = 0, angle = 0, scale = 1) {
+      tile.style.setProperty('--crystal-x', `${x}px`);
+      tile.style.setProperty('--crystal-y', `${y}px`);
+      tile.style.setProperty('--crystal-angle', `${angle}deg`);
+      tile.style.setProperty('--crystal-scale', scale);
+    }
+    function press() {
+      tile.classList.remove('is-crystal-glint');
+      tile.classList.add('is-crystal-pressed');
+      pose(0, 1.5, 0, .94);
+    }
+    function finish(glint) {
+      const previous = pointer;
+      pointer = null;
+      key = null;
+      tile.classList.remove('is-crystal-pressed');
+      pose();
+      if (previous !== null && tile.hasPointerCapture?.(previous)) {
+        try { tile.releasePointerCapture(previous); } catch {}
+      }
+      if (glint && enabled()) tile.classList.add('is-crystal-glint');
+      else tile.classList.remove('is-crystal-glint');
+    }
+    tile.addEventListener('pointerdown', e => {
+      if (!enabled() || pointer !== null || key !== null || !e.isPrimary || e.button !== 0) return;
+      pointer = e.pointerId;
+      startX = e.clientX; startY = e.clientY;
+      try { tile.setPointerCapture(pointer); } catch {}
+      press();
+    });
+    tile.addEventListener('pointermove', e => {
+      if (e.pointerId !== pointer) return;
+      const dx = clamp((e.clientX - startX) * .38, 12);
+      const dy = clamp((e.clientY - startY) * .28, 8);
+      pose(dx, dy + 1, clamp(dx * .85, 10), .96);
+    });
+    tile.addEventListener('pointerup', e => { if (e.pointerId === pointer) finish(true); });
+    tile.addEventListener('pointercancel', e => { if (e.pointerId === pointer) finish(false); });
+    tile.addEventListener('lostpointercapture', e => { if (e.pointerId === pointer) finish(false); });
+    tile.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      if (enabled() && !e.repeat && pointer === null && key === null) { key = e.key; press(); }
+    });
+    tile.addEventListener('keyup', e => { if (key !== null && e.key === key) { e.preventDefault(); finish(true); } });
+    tile.addEventListener('blur', () => { if (key !== null) finish(false); });
+    window.addEventListener('blur', () => finish(false));
+    document.addEventListener('visibilitychange', () => { if (document.hidden) finish(false); });
+    tile.addEventListener('animationend', e => {
+      if (e.animationName === 'crystal-touch-glint') tile.classList.remove('is-crystal-glint');
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initCrystalTouch, { once: true });
+  else initCrystalTouch();
+})();

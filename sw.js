@@ -119,6 +119,22 @@ self.addEventListener('message', event => {
     allowedByClient.set(client, new Set(urls));
     if (urls.length && event.data.warm === true) event.waitUntil(primePhotos(urls.slice(0, 24)));
     else if (urls.length && event.data.warm === 'all') event.waitUntil(primePhotos(urls.slice(0, 24))); // compatibility: never warm the whole catalogue
+  } else if (event.data?.type === 'flower-photo-prefetch' && Array.isArray(event.data.urls) && event.ports[0]) {
+    const port = event.ports[0];
+    const urls = [...new Set(event.data.urls.slice(0,4).map(publicPhoto).filter(url => url && photoAllowed(client,url)))];
+    event.waitUntil((async () => {
+      const ready = await Promise.all(urls.map(async url => {
+        try {
+          const {response, stored} = await cachePhoto(new Request(url, {mode:'no-cors',credentials:'omit'}), true);
+          void response.body?.cancel().catch(() => undefined);
+          await stored;
+          // Opaque responses cannot be validated until used by an image element.
+          return response.type === 'opaque' || response.ok ? url : null;
+        } catch { return null; }
+      }));
+      port.postMessage({ready:ready.filter(Boolean)});
+      port.close();
+    })());
   } else if (event.data?.type === 'flower-photo-invalid') {
     const url = publicPhoto(event.data.url);
     if (photoAllowed(client, url)) {

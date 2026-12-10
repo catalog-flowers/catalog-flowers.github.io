@@ -893,7 +893,7 @@ function flowerPhotoFallback(img, original, placeholder) {
 (() => {
   const serviceWorker = navigator.serviceWorker;
   if (!serviceWorker || !window.isSecureContext) return;
-  let urls = [];
+  let urls = [], lastPublishedController = null, lastPublishedUrls = null;
 
   function publicPhoto(value) {
     try {
@@ -909,6 +909,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     if (!controller) return false;
     try { controller.postMessage({ type: 'flower-product-photos', urls, warm }); }
     catch { return false; }
+    lastPublishedController = controller; lastPublishedUrls = urls;
     return true;
   }
 
@@ -928,6 +929,20 @@ function flowerPhotoFallback(img, original, placeholder) {
       publish(false);
     },
     invalidatePhoto,
+    async prefetch(batch) {
+      const controller = serviceWorker.controller;
+      if (!controller || typeof MessageChannel !== 'function') return null;
+      // Messages are FIFO from this client: publish the exact public allowlist first.
+      if ((lastPublishedController !== controller || lastPublishedUrls !== urls) && !publish(false)) return null;
+      return new Promise(resolve => {
+        const channel = new MessageChannel();
+        const finish = value => { clearTimeout(timer); channel.port1.close(); resolve(value); };
+        const timer = setTimeout(() => finish(null), 12000);
+        channel.port1.onmessage = event => finish(Array.isArray(event.data?.ready) ? event.data.ready : null);
+        try { controller.postMessage({type:'flower-photo-prefetch', urls:batch}, [channel.port2]); }
+        catch { channel.port2.close(); finish(null); }
+      });
+    },
   };
 
   serviceWorker.addEventListener('controllerchange', () => {
@@ -2411,65 +2426,82 @@ function testProductImageHost(productList, timeoutMs = 5000) {
   });
 }
 
-function waitForInitialProductImages(limit = 8, timeoutMs = 2500) {
-  const allImages = Array.from(
-    document.querySelectorAll(".product-image img"),
-  );
-  const images = allImages.filter((image, index) => {
-    const rect = image.getBoundingClientRect();
-    return index < limit && rect.bottom >= 0 && rect.top <= window.innerHeight;
-  });
-
-  if (!images.length) {
-    return Promise.resolve({ total: 0, loaded: 0, failed: 0, timedOut: false });
-  }
-
-  const waitForImage = (image) => {
-    const decodeImage = async () => {
-      if (typeof image.decode === "function") {
-        await image.decode().catch(() => undefined);
-      }
-      return image.naturalWidth > 0;
-    };
-
-    if (image.complete) return decodeImage();
-
-    return new Promise((resolve) => {
-      const finish = () => {
-        image.removeEventListener("load", finish);
-        image.removeEventListener("error", finish);
-        resolve(image.naturalWidth > 0);
-      };
-
-      image.addEventListener("load", finish, { once: true });
-      image.addEventListener("error", finish, { once: true });
-    }).then((loaded) => loaded && decodeImage());
+/* Botanical Adaptive Prefetch — block user scroll during the preparation overlay. */
+(() => {
+  const root = document.documentElement;
+  const screen = document.getElementById('loadingScreen');
+  if (!screen) { root.classList.remove('flower-catalog-preparing'); return; }
+  const stop = event => { if (screen.isConnected && event.cancelable) event.preventDefault(); };
+  const stopKeys = event => {
+    if (!screen.isConnected || event.target?.closest?.('button, input, textarea, select')) return;
+    if (['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(event.key)) event.preventDefault();
   };
-
-  const completed = Promise.all(images.map(waitForImage)).then((results) => ({
-    total: images.length,
-    loaded: results.filter(Boolean).length,
-    failed: results.filter((loaded) => !loaded).length,
-    timedOut: false,
-  }));
-
-  const timedOut = new Promise((resolve) => {
-    setTimeout(() => {
-      const loaded = images.filter(
-        (image) => image.complete && image.naturalWidth > 0,
-      ).length;
-      resolve({
-        total: images.length,
-        loaded,
-        failed: images.length - loaded,
-        timedOut: true,
-      });
-    }, timeoutMs);
+  document.addEventListener('touchmove', stop, {passive:false, capture:true});
+  document.addEventListener('wheel', stop, {passive:false, capture:true});
+  document.addEventListener('keydown', stopKeys, true);
+  const observer = new MutationObserver(() => {
+    if (screen.isConnected) return;
+    observer.disconnect();
+    root.classList.remove('flower-catalog-preparing');
+    document.removeEventListener('touchmove', stop, true);
+    document.removeEventListener('wheel', stop, true);
+    document.removeEventListener('keydown', stopKeys, true);
+    // Start the low-priority queue only after the user can see the catalogue.
+    if (catalogReady) warmRemainingProductImages();
   });
+  observer.observe(screen.parentNode, {childList:true});
+})();
 
-  // Slow photos continue loading after the catalogue is displayed. Never cancel
-  // a valid image request just because the opening animation has timed out.
-  return Promise.race([completed, timedOut]);
+function waitForInitialProductImages(limit = 24, timeoutMs = 8000) {
+  const all = [...catalog.querySelectorAll('.product-image img')];
+  const firstVisible = all.findIndex(image => {
+    const r = image.getBoundingClientRect();
+    return r.bottom > 0 && r.top < innerHeight;
+  });
+  const start = Math.max(0, firstVisible);
+  const images = all.slice(start, start + limit);
+  // Recovered positions may be close to the end of the mounted window.
+  for (let i = start - 1; i >= 0 && images.length < limit; i--) images.push(all[i]);
+  images.forEach((image, i) => {
+    image.loading = 'eager';
+    const r = image.getBoundingClientRect();
+    image.fetchPriority = (r.bottom > 0 && r.top < innerHeight) || i < 4 ? 'high' : 'auto';
+  });
+  return new Promise(resolve => {
+    let timer, finished = false;
+    const cleanup = [];
+    const done = new Set(), decoding = new Set();
+    const finish = timedOut => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      cleanup.forEach(fn => fn());
+      const loaded = images.filter(img => img.complete && img.naturalWidth > 0 &&
+        (img.getAttribute('src') !== window.FlowerPrototype?.photoPlaceholder ||
+          img.dataset.photoUrl === window.FlowerPrototype?.photoPlaceholder || !window.FlowerPrototype?.isOnline)).length;
+      resolve({total:images.length, loaded, failed:images.length-loaded, timedOut});
+    };
+    const check = () => { if (done.size === images.length) finish(false); };
+    for (const img of images) {
+      const settle = async () => {
+        // The existing error handler may replace a failed thumbnail with its original.
+        // Wait for that replacement rather than treating the first error as final.
+        if (finished || !img.complete || done.has(img) || decoding.has(img)) return;
+        decoding.add(img);
+        if (img.naturalWidth && typeof img.decode === 'function') await img.decode().catch(() => undefined);
+        decoding.delete(img);
+        if (finished || !img.complete) return;
+        done.add(img); check();
+      };
+      const afterEvent = () => queueMicrotask(settle);
+      img.addEventListener('load', afterEvent);
+      img.addEventListener('error', afterEvent);
+      cleanup.push(() => {img.removeEventListener('load', afterEvent);img.removeEventListener('error', afterEvent);});
+      if (img.complete) queueMicrotask(settle);
+    }
+    timer = setTimeout(() => finish(true), timeoutMs);
+    check();
+  });
 }
 
 function showCatalogConnectionError(message) {
@@ -2501,21 +2533,105 @@ function showCatalogConnectionError(message) {
 }
 
 // Botanical Smart Render: bounded DOM, row-aligned window, cached row heights.
+// Four bounded background requests, independent of the virtual DOM.
+// Pause new batches while the user scrolls or the page is hidden.
 function warmRemainingProductImages() {
-  const placeholder = window.FlowerPrototype?.photoPlaceholder;
-  if (!placeholder) return;
-  const state = warmRemainingProductImages.state ||= new Set();
-  let retries = 0;
-  for (const image of catalog.querySelectorAll('.product-image img')) {
-    const url = image.dataset.photoUrl;
-    if (!url || url === placeholder || image.getAttribute('src') !== placeholder || state.has(url)) continue;
-    const rect = image.getBoundingClientRect();
-    if (rect.bottom < -window.innerHeight || rect.top > window.innerHeight * 2) continue;
-    state.add(url);
-    image.src = url;
-    if (++retries >= 4) break;
-  }
+  const state = warmRemainingProductImages.state ||= {
+    ready:new Set(), attempts:new Map(), running:false, timer:0, lastScroll:0,
+    lastY:window.scrollY, direction:1, inactive:false, unsupportedWorker:null
+  };
+  clearTimeout(state.timer);
+  if (!catalogReady || document.hidden || state.inactive || state.running ||
+      document.getElementById('loadingScreen') ||
+      document.querySelector('.header')?.classList.contains('season-closed')) return;
+  const delay = Math.max(0, 220 - (performance.now() - state.lastScroll));
+  state.timer = setTimeout(async () => {
+    if (state.running || state.inactive || document.hidden || !catalogReady ||
+        document.getElementById('loadingScreen') ||
+        document.querySelector('.header')?.classList.contains('season-closed')) return;
+    const mounted = new Set();
+    for (const img of catalog.querySelectorAll('.product-image img')) {
+      const url = img.dataset.photoUrl;
+      if (!url) continue;
+      if (img.complete && img.naturalWidth && img.getAttribute('src') === url) state.ready.add(url);
+      else if (!img.complete) mounted.add(url);
+    }
+    const list = catalogRenderedProducts;
+    const visibleId = captureCatalogViewport().productId;
+    const index = Math.max(0, list.findIndex(p => String(p.id) === visibleId));
+    const ordered = state.direction > 0
+      ? [...list.slice(index), ...list.slice(0,index).reverse()]
+      : [...list.slice(0,index+1).reverse(), ...list.slice(index+1)];
+    const batch = [], seen = new Set();
+    for (const p of [...ordered, ...products]) {
+      const url = flowerPhotoUrl(p.image, '400x0');
+      if (!/^https:\/\//i.test(url) || seen.has(url) || mounted.has(url) ||
+          state.ready.has(url) || (state.attempts.get(url)||0) >= 2) continue;
+      seen.add(url); batch.push(url);
+      if (batch.length === 4) break;
+    }
+    if (!batch.length) return;
+    state.running = true;
+    let ready = null;
+    const controller = navigator.serviceWorker?.controller;
+    try {
+      if (controller && controller !== state.unsupportedWorker) {
+        ready = await window.FlowerPhotoCache?.prefetch(batch);
+        if (ready == null) state.unsupportedWorker = controller;
+      }
+      if (ready == null && !document.hidden && !state.inactive) {
+        // First visit / unsupported worker: let the browser cache the same URL.
+        ready = (await Promise.all(batch.map(url => new Promise(resolve => {
+          const image = new Image();
+          let finished = false;
+          const finish = ok => {
+            if (finished) return; finished = true; clearTimeout(timer);
+            image.onload = image.onerror = null;
+            if (!ok) image.removeAttribute('src');
+            resolve(ok ? url : null);
+          };
+          const timer = setTimeout(() => finish(false), 12000);
+          image.decoding = 'async'; image.fetchPriority = 'low';
+          image.onload = () => finish(true); image.onerror = () => finish(false);
+          image.src = url;
+        })))).filter(Boolean);
+      }
+      if (ready != null) {
+        for (const url of batch) {
+          if (ready.includes(url)) state.ready.add(url);
+          else state.attempts.set(url, (state.attempts.get(url)||0)+1);
+        }
+      }
+    } catch {
+      for (const url of batch) state.attempts.set(url, (state.attempts.get(url)||0)+1);
+    } finally {
+      state.running = false;
+      warmRemainingProductImages();
+    }
+  }, delay);
 }
+window.addEventListener('scroll', () => {
+  const state = warmRemainingProductImages.state;
+  if (!state) return;
+  const y = window.scrollY;
+  if (y !== state.lastY) state.direction = y > state.lastY ? 1 : -1;
+  state.lastY = y; state.lastScroll = performance.now();
+  warmRemainingProductImages();
+}, {passive:true});
+document.addEventListener('visibilitychange', () => {
+  if (warmRemainingProductImages.state) warmRemainingProductImages();
+});
+window.addEventListener('pagehide', () => {
+  const state = warmRemainingProductImages.state;
+  if (state) {state.inactive = true; clearTimeout(state.timer);}
+});
+window.addEventListener('pageshow', () => {
+  const state = warmRemainingProductImages.state;
+  if (state) {state.inactive = false; warmRemainingProductImages();}
+});
+document.addEventListener('load', event => {
+  if (event.target?.matches?.('.product-image img') && warmRemainingProductImages.state && !warmRemainingProductImages.state.running) warmRemainingProductImages();
+}, true);
 
 function renderProducts(viewport = null) {
   window.FlowerUI?.renderCategories?.(products);
@@ -5404,12 +5520,15 @@ loadCatalogData()
     if (initialCatalogLoadSource === "fresh-cache") {
       catalogReady = true;
       catalogLastSuccessfulRefreshAt = Date.now();
-      void refreshCatalogInBackground();
     }
 
     const recoveredScroll = recoverSmartCatalogScroll();
+    if (recoveredScroll && !document.hidden) await Promise.race([
+      new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))),
+      new Promise(resolve => setTimeout(resolve, 250)),
+    ]);
     const [initialImages] = await Promise.all([
-      waitForInitialProductImages(8, 2500),
+      waitForInitialProductImages(24, 8000),
       new Promise((resolve) => setTimeout(resolve, 200)),
     ]);
 
@@ -5428,7 +5547,6 @@ loadCatalogData()
       return;
     }
 
-    warmRemainingProductImages(24, 10);
     updateCart();
     catalogReady = true;
     catalogLastSuccessfulRefreshAt = Date.now();
@@ -5436,10 +5554,15 @@ loadCatalogData()
     const loadingFlower = document.getElementById("loadingFlower");
     const loadingScreen = document.getElementById("loadingScreen");
 
+    const finishPreparation = () => {
+      loadingScreen?.remove();
+      if (!loadingScreen) warmRemainingProductImages();
+      if (initialCatalogLoadSource === 'fresh-cache') void refreshCatalogInBackground();
+    };
     // Один PNG: дыхание через CSS, перелёт через transform без смены src.
-    if (!loadingScreen) return;
+    if (!loadingScreen) { finishPreparation(); return; }
     if (recoveredScroll || !loadingFlower || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
-      loadingScreen.remove();
+      finishPreparation();
       return;
     }
 
@@ -5451,7 +5574,7 @@ loadCatalogData()
       const start = loadingFlower.getBoundingClientRect();
       const end = target?.getBoundingClientRect();
       if (!end || !start.width || !start.height || !end.width || !end.height) {
-        loadingScreen.remove();
+        finishPreparation();
         return;
       }
 
@@ -5469,7 +5592,7 @@ loadCatalogData()
       loadingFlower.style.transition = "transform 0.52s cubic-bezier(0.22,1,0.36,1)";
       loadingFlower.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(${scale})`;
 
-      setTimeout(() => loadingScreen.remove(), 580);
+      setTimeout(finishPreparation, 580);
     }, 480); // Сохраняем исходную паузу для фоновой подготовки и плавности.
   })
   .catch(() => {
@@ -5616,6 +5739,7 @@ function applyProductSearch() {
 
 
   scheduleProductTitleFitting();
+  if (warmRemainingProductImages.state) warmRemainingProductImages();
 }
 
 searchInput.addEventListener("input", () => {

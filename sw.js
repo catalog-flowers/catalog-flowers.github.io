@@ -5,6 +5,7 @@ const OFFLINE_URL = new URL('./offline.html', self.registration.scope).href;
 const allowedByClient = new Map();
 const diagnosticClients = new Set();
 const pending = new Map();
+const recovering = new Map();
 const primeQueue = new Set();
 const priming = new Set();
 let primePromise = null;
@@ -67,20 +68,28 @@ function photoAllowed(clientId, value) {
 }
 
 // A cache hit or completed cache.put is different from a successful HTTP fetch.
-async function cachePhoto(request, mayStore) {
+async function cachePhoto(request, mayStore, forceRefresh = false) {
+  const url = request.url;
+  // Ordinary requests join an in-progress repair rather than racing an older cache entry.
+  const joinRepair = async () => {
+    const result = await recovering.get(url);
+    return {response:result.response.clone(),stored:result.stored,source:'joined'};
+  };
+  if (!forceRefresh && recovering.has(url)) return joinRepair();
   let cache;
   try {
     cache = await caches.open(CACHE);
-    const hit = await cache.match(request);
+    const hit = forceRefresh ? null : await cache.match(request);
+    if (!forceRefresh && recovering.has(url)) return joinRepair();
     if (hit) return { response: hit, source: 'hit', stored: Promise.resolve({ok:true}) };
   } catch { /* Storage is optional; the normal network path still works. */ }
 
   if (!mayStore || !cache) return { response: await fetch(request), source: 'network', stored: Promise.resolve({ok:false,reason:mayStore?'storage':'not-allowed'}) };
-  const url = request.url;
+  if (!forceRefresh && recovering.has(url)) return joinRepair();
   const joined = pending.has(url);
   if (!joined) {
     const task = (async () => {
-      const response = await fetch(request, { credentials: 'omit' });
+      const response = await fetch(request, { credentials: 'omit', ...(forceRefresh?{cache:'reload'}:{}) });
       const cacheable = response.type === 'opaque' ||
           (response.ok && response.headers.get('content-type')?.startsWith('image/'));
       const stored = cacheable ? cache.put(request, response.clone()).then(
@@ -96,6 +105,27 @@ async function cachePhoto(request, mayStore) {
   }
   const result = await pending.get(url);
   return { response: result.response.clone(), stored: result.stored, source: joined?'joined':'network' };
+}
+
+// A real tile error is evidence of a suspect entry, not proof of a corrupt file.
+// Fetch afresh, bypass the HTTP cache and replace only after a cacheable response.
+// In particular, do not delete healthy cache entries en masse.
+async function repairPhoto(url) {
+  const joined=recovering.has(url);
+  if (!joined) {
+    const task=(async()=>{
+      const previous=pending.get(url);
+      if (previous) {
+        await previous.then(r=>r.stored).catch(()=>undefined);
+        if (pending.get(url)===previous) pending.delete(url);
+      }
+      return cachePhoto(new Request(url,{mode:'no-cors',credentials:'omit',cache:'reload'}),true,true);
+    })();
+    recovering.set(url,task);
+    task.then(r=>r.stored).finally(()=>{if(recovering.get(url)===task)recovering.delete(url);}).catch(()=>undefined);
+  }
+  const result=await recovering.get(url);
+  return {response:result.response.clone(),stored:result.stored,source:joined?'joined':result.source};
 }
 
 function primePhotos(urls) {
@@ -127,17 +157,18 @@ self.addEventListener('message', event => {
     else if (urls.length && event.data.warm === 'all') event.waitUntil(primePhotos(urls.slice(0, 24))); // compatibility: never warm the whole catalogue
   } else if (event.data?.type === 'flower-photo-prefetch' && Array.isArray(event.data.urls) && event.ports[0]) {
     const port = event.ports[0];
-    const urls = [...new Set(event.data.urls.slice(0,16).map(publicPhoto).filter(url => url && photoAllowed(client,url)))];
+    const urls = [...new Set(event.data.urls.slice(0,12).map(publicPhoto).filter(url => url && photoAllowed(client,url)))];
+    const refresh=event.data.refresh===true;
     event.waitUntil((async () => {
       const results = await Promise.all(urls.map(async url => {
         try {
-          const {response, stored, source} = await cachePhoto(new Request(url, {mode:'no-cors',credentials:'omit'}), true);
+          const {response, stored, source} = refresh ? await repairPhoto(url) : await cachePhoto(new Request(url, {mode:'no-cors',credentials:'omit'}), true);
           void response.body?.cancel().catch(() => undefined);
           const saved = await stored;
           return {url,source,ok:saved.ok,reason:saved.reason,at:saved.at,opaque:response.type==='opaque'};
         } catch { return {url,ok:false,reason:'network'}; }
       }));
-      port.postMessage({protocol:2,results,ready:results.filter(r=>r.ok).map(r=>r.url)});
+      port.postMessage({protocol:event.data.protocol===3?3:2,results,ready:results.filter(r=>r.ok).map(r=>r.url)});
       port.close();
     })());
   } else if (event.data?.type === 'flower-photo-invalid') {

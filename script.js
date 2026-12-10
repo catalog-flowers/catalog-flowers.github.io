@@ -6634,17 +6634,18 @@ document.addEventListener("click", (e) => {
   function configureComposer(current) {
     if (session!==current) return;
     const pending=readPendingChat(current.access.orderId);
-    const enabled=current.canCompose&&!current.warning&&!current.initialWaiting&&!current.receiptPending;
+    const enabled=current.canCompose&&!current.warning&&!current.receiptPending;
     input.disabled=!enabled;
     input.placeholder=current.active?'Введите сообщение…':'Напишите продавцу…';
-    send.disabled=!enabled||current.preparingFile===true||Boolean(pending?.invalid);
+    send.disabled=!enabled||(current.preparingFile===true&&!input.value.trim())||Boolean(pending?.invalid);
     send.textContent='➤';
     send.setAttribute('aria-label','Отправить');
     const attachments=current.attachments===true;
     attachButton.hidden=false;
     fileInput.disabled=!enabled||!attachments||current.remaining<=0||readPendingChats(current.access.orderId).some(row=>row.attachment);
     attachButton.disabled=fileInput.disabled;
-    attachButton.title=!attachments?'Вложения пока не подключены':current.remaining<=0?'Лимит вложений исчерпан':'Прикрепить файл';
+    attachButton.title=!current.configKnown||!current.historyVerified?'Проверяем доступность вложений':
+      !attachments?'Вложения пока не подключены':current.remaining<=0?'Лимит вложений исчерпан':'Прикрепить файл';
     const quota=$('orderChatQuota');
     quota.textContent=current.historyVerified&&Number.isFinite(current.remaining)
       ? 'Для вложений осталось '+Math.floor(current.remaining/1024)+' КБ' : '';
@@ -7020,8 +7021,8 @@ document.addEventListener("click", (e) => {
       {...base,messageId:'preview_order',type:'order_card',snapshot:{...order,itemCount:order.totalItems}},
     ];
     renderHistory(current,current.previewRows,true);
-    // В новом внутреннем чате ждём появления ответа продавца и реквизитов.
-    // Уже активные чаты и открытие переписки после MAX сюда не попадают.
+    // Ответ и реквизиты показываются с задержкой. Управление зависит
+    // от подтверждённой активации, независимо от этой анимации.
     configureComposer(current);
     current.hasHistory=false;
     $('orderChatLoading').hidden=true;
@@ -7148,6 +7149,10 @@ document.addEventListener("click", (e) => {
       (result.messages||[]).some(row=>row.sender!=='client'&&!row.readByClient)?1:0);
     if(current.active&&!current.initialWaiting&&!document.hidden)rememberRead(getOrder(current.access.orderId));
     current.remaining=Number(result.summary.attachmentRemainingBytes)||0;
+    if(typeof result.attachmentsEnabled==='boolean'){
+      current.attachments=result.attachmentsEnabled;
+      current.configKnown=true;
+    }
     renderHistory(current,result.messages);
     saveConfirmedHistory(current.access,result);
     pullPendingRealtimeText(current);
@@ -7173,7 +7178,7 @@ document.addEventListener("click", (e) => {
     if(current.configKnown||current.configPending||current.configRetryAt>Date.now())return;
     current.configPending=true;
     void api.getConfig().then(config=>{
-      if(session!==current)return;
+      if(session!==current||current.configKnown)return;
       current.attachments=config.attachmentsEnabled===true;
       current.configKnown=true;configureComposer(current);
     }).catch(()=>{current.configRetryAt=Date.now()+60000;})
@@ -7317,7 +7322,7 @@ document.addEventListener("click", (e) => {
   }
   function queueChatDrain(current,delay){
     const id=current.access.orderId,worker=chatOutbox.get(id);
-    if(!current.canCompose||current.initialWaiting||current.receiptPending||current.warning||worker?.busy||worker?.drainTimer||
+    if(!current.canCompose||current.receiptPending||current.warning||worker?.busy||worker?.drainTimer||
        getOrder(id)?.chatToken!==current.access.chatToken||!readPendingChat(id))return;
     chatOutbox.set(id,current);
     if(document.hidden)return;
@@ -7325,7 +7330,7 @@ document.addEventListener("click", (e) => {
   }
   async function drainChat(current){
     const id=current.access.orderId,worker=chatOutbox.get(id);
-    if(document.hidden||!current.canCompose||current.initialWaiting||current.receiptPending||current.busy||current.warning||
+    if(document.hidden||!current.canCompose||current.receiptPending||current.busy||current.warning||
        (worker!==current&&(worker?.busy||worker?.drainTimer)))return;
     const before=getOrder(id);
     if(!before||before.chatToken!==current.access.chatToken||before.syncState==='unavailable'){
@@ -7408,8 +7413,9 @@ document.addEventListener("click", (e) => {
   composer.addEventListener('submit',async event=>{
     event.preventDefault();
     const current=session;
-    if(!current?.canCompose||current.initialWaiting||current.receiptPending||current.preparingFile||current.warning)return;
+    if(!current?.canCompose||current.receiptPending||current.warning)return;
     const text=input.value.trim(),file=current.file;
+    if(current.preparingFile&&!text)return;
     if(!text&&!file){await drainChat(current);return;}
     if(readPendingChat(current.access.orderId)?.invalid)return;
     try{
@@ -7417,7 +7423,8 @@ document.addEventListener("click", (e) => {
       if(file)pending.attachment=file;
       if(session!==current)return;
       writePendingChats(current.access.orderId,[...readPendingChats(current.access.orderId),pending]);
-      input.value='';clearFile(current);
+      input.value='';
+      if(!current.preparingFile)clearFile(current);
       if(current.receiptPending&&!current.historyVerified&&current.previewRows)renderHistory(current,current.previewRows,true);
       else renderHistory(current,current.initialHistory||[]);
     }catch(error){if(session===current)showChatError(errorText(error));}
@@ -7426,7 +7433,10 @@ document.addEventListener("click", (e) => {
   });
   messagesEl.addEventListener('pointerdown',noteChatActivity,{passive:true});
   composer.addEventListener('pointerdown',noteChatActivity,{passive:true});
-  input.addEventListener('input',noteChatActivity);
+  input.addEventListener('input',()=>{
+    noteChatActivity();
+    if(session?.preparingFile)configureComposer(session);
+  });
   function resume() {
     syncRealtimeWatches();
     if (document.hidden) {stopChatPolling();clearTimeout(realtimeTimer);realtimeTimer=null;realtimeDirty.clear();return;}

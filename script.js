@@ -2568,7 +2568,18 @@ function appendCatalogBatchIfNear() {
   if (rect.height > 0 && rect.bottom < window.innerHeight + 640) renderCatalogBatch(true);
 }
 
+const catalogPhotoObserver = "IntersectionObserver" in window ? new IntersectionObserver((entries) => {
+  for (const {target: image, isIntersecting} of entries) {
+    if (!isIntersecting) {
+      if (catalogReady) image.removeAttribute("src");
+    } else if (!image.getAttribute("src")) {
+      image.setAttribute("src", image.getAttribute("data-photo-url"));
+    }
+  }
+}, {rootMargin: "1200px 0px"}) : null;
+
 function renderCatalogBatch(append, count = CATALOG_BATCH_SIZE) {
+  if (!append) catalogPhotoObserver?.disconnect();
   const fragment = document.createDocumentFragment();
   const start = catalogRenderedCount;
   const displayedProducts = catalogRenderedProducts.slice(start, start + count);
@@ -2606,7 +2617,7 @@ function renderCatalogBatch(append, count = CATALOG_BATCH_SIZE) {
   <div class="product-image">
 
   <img
-    src="${escapeHtml(product.image)}"
+    ${productIndex < 24 || !catalogPhotoObserver ? `src="${escapeHtml(product.image)}"` : ""}
     data-photo-url="${escapeHtml(product.image)}"
     alt="${escapeHtml(product.title)}"
     width="104"
@@ -2858,6 +2869,7 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
         img.classList.add("loaded");
       };
       const showImageFallback = () => {
+        if (!img.getAttribute("src")) return;
         img.classList.remove("loaded");
         imageBox.classList.remove("image-ready");
         imageBox.classList.add("image-failed");
@@ -2869,7 +2881,8 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
 
       img.addEventListener("load", showImage);
       img.addEventListener("error", showImageFallback);
-      if (img.complete) {
+      catalogPhotoObserver?.observe(img);
+      if (img.getAttribute("src") && img.complete) {
         if (img.naturalWidth > 0) {
           showImage();
         } else {

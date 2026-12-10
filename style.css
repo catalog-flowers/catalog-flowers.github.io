@@ -8557,6 +8557,8 @@ body:has(#loadingScreen.is-finishing) .logo-flower {
   text-shadow: 0 1px 2px #20351e80;
 }
 
+#checkoutModal:has(#createOrderBtn[aria-busy="true"]) #checkoutBackBtn, .checkout-box:has(#createOrderBtn[aria-busy="true"]) > :not(.checkout-footer) { display: none }
+
 /* Checkout — final micro-refinement */
 
 .checkout-box .checkout-title {

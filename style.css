@@ -11734,3 +11734,54 @@ body {
     transition: none;
   }
 }
+
+
+/* Botanical Modal Fit — только корзина и оформление. */
+#cartModal, #checkoutModal {
+  --flower-modal-top-safe: env(safe-area-inset-top, 0px);
+  --flower-modal-back-top: calc(12px + var(--flower-modal-top-safe));
+  padding-top: calc(78px + var(--flower-modal-top-safe));
+  padding-bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  overflow: hidden;
+}
+#cartModal > #cartBackBtn, #checkoutModal > #checkoutBackBtn {
+  top: var(--flower-modal-back-top);
+  width: 48px;
+  height: 48px;
+  box-sizing: border-box;
+}
+#cartModal > .cart-box, #checkoutModal > .checkout-box {
+  box-sizing: border-box;
+  min-height: 0;
+  max-height: min(78dvh, 720px, 100%);
+  flex-shrink: 1;
+}
+#cartModal .cart-items, #checkoutModal > .checkout-box {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+@media (max-width: 600px) {
+  #checkoutModal > .checkout-box {
+    max-height: min(720px, 100%);
+  }
+}
+/* На iOS dvh не обязательно меняется при клавиатуре. */
+#checkoutModal.flower-keyboard-fit {
+  --flower-modal-top-safe: 0px;
+  --flower-modal-back-top: 6px;
+  top: var(--flower-checkout-vv-top, 0px);
+  bottom: auto;
+  height: var(--flower-checkout-vv-height, 100dvh);
+  padding-top: 66px;
+  padding-bottom: 8px;
+}
+#checkoutModal.flower-keyboard-fit > .checkout-box {
+  max-height: 100%;
+  scroll-padding: 12px;
+}
+@media (max-height: 400px) {
+  #cartModal > .cart-box, #checkoutModal > .checkout-box { max-height: 100%; }
+  #cartModal > .cart-box { overflow-y: auto; }
+  #cartModal .cart-items { min-height: 64px; }
+}
+

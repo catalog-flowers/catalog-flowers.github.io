@@ -1,12 +1,35 @@
 /* Independent from orders, chats, API responses and the catalogue shell. */
 const CACHE = 'flower-product-images-v1';
-const OFFLINE_CACHE = 'flower-pwa-offline-20261209-5ee93493';
+const OFFLINE_CACHE = 'flower-pwa-offline-20261210-notifications';
 const OFFLINE_URL = new URL('./offline.html', self.registration.scope).href;
 const allowedByClient = new Map();
 const pending = new Map();
 const primeQueue = new Set();
 const priming = new Set();
 let primePromise = null;
+
+const FLOWER_PUSH_SEASON='flowers-2026-2027';
+const isPushOrderId=id=>typeof id==='string'&&/^(?:#27\d{3,9}|F-\d{4}-\d{6,9})$/.test(id);
+self.addEventListener('push', event=>{
+  let payload;
+  try{payload=event.data?.json();}catch{return;}
+  if(payload?.channel!=='flowers'||payload.seasonId!==FLOWER_PUSH_SEASON||
+     payload.kind!=='customer-chat'||!isPushOrderId(payload.orderId)||
+     typeof payload.tag!=='string'||!payload.tag.startsWith('flowers:'))return;
+  event.waitUntil(self.registration.showNotification(String(payload.title||'Каталог Цветов'),{
+    body:String(payload.body||'В заказе есть обновление.'),
+    icon:new URL('./flower/pwa-icon-192.png',self.registration.scope).href,
+    tag:payload.tag,renotify:false,data:{orderId:payload.orderId},
+  }));
+});
+self.addEventListener('notificationclick',event=>{
+  const id=event.notification.data?.orderId;
+  if(!isPushOrderId(id))return;
+  event.notification.close();
+  const url=new URL(self.registration.scope);
+  url.searchParams.set('chat',id);
+  event.waitUntil(self.clients.openWindow(url.href));
+});
 
 function publicPhoto(value) {
   try {

@@ -596,7 +596,7 @@ window.FLOWER_CATALOG_ENDPOINT = "https://script.google.com/macros/s/AKfycbwoi-L
   const seasonId = 'flowers-2026-2027';
   const endpoint = String(window.FLOWER_CATALOG_ENDPOINT || '').trim();
   const actions = new Set(['order_submit','order_lookup','chat_summaries','chat_activate',
-    'chat_history','chat_send','chat_read','chat_recover','chat_attachment','chat_verify_access','realtime_session']);
+    'chat_history','chat_send','chat_read','chat_recover','chat_attachment','chat_verify_access','realtime_session','chat_push_subscribe']);
   const orderIdPattern = /^(?:#27\d{3,9}|F-\d{4}-\d{6,9})$/;
   const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -773,6 +773,7 @@ window.FLOWER_CATALOG_ENDPOINT = "https://script.google.com/macros/s/AKfycbwoi-L
     if (newer && summary && summary.orderId === next.orderId) {
       next.chatActive = summary.isActive === true;
       next.unread = Math.max(0, Number(summary.unread) || 0);
+      next.unreadTechnical = summary.unreadTechnical === true;
       next.lastMessage = typeof summary.lastMessage === 'string' ? summary.lastMessage : '';
       next.lastAt = typeof summary.lastAt === 'string' ? summary.lastAt : '';
       next.lastMessageId=typeof summary.lastMessageId==='string'?summary.lastMessageId:'';
@@ -1646,7 +1647,7 @@ function getDialogFocusables(dialog) {
 function getPreferredDialogFocus(dialog) {
   const preferredById = {
     cartModal: "cartBackBtn",
-    checkoutModal: "clientName",
+    checkoutModal: "checkoutBackBtn",
     clientModal: "newOrderBtn",
     orderSelectModal: "closeOrderSelectBtn",
     orderLabelModal: "orderLabelInput",
@@ -1680,7 +1681,14 @@ function syncDialogAccessibility() {
       dialogFocusReturn.set(topDialog, document.activeElement);
     }
 
-    requestAnimationFrame(() => getPreferredDialogFocus(topDialog)?.focus());
+    requestAnimationFrame(() => {
+      if (getTopVisibleDialog() !== topDialog) return;
+      // Do not steal focus if the user already tapped a field during opening.
+      if ((topDialog === checkoutModal || topDialog === cartModal) && topDialog.contains(document.activeElement)) return;
+      const target = getPreferredDialogFocus(topDialog);
+      if (topDialog === checkoutModal || topDialog === cartModal) target?.focus({preventScroll:true});
+      else target?.focus();
+    });
     return;
   }
 
@@ -5993,6 +6001,8 @@ document.addEventListener("click", (e) => {
     const lastIncoming=state.rows.get(order.lastIncomingMessageId);
     const baseRead=baseIncomingAt<=state.readAt||lastIncoming?.locallyRead||lastIncoming?.readByClient;
     let lastAt=order.lastAt,lastMessage=order.lastMessage;
+    const baseTechnical=!baseRead&&order.unreadTechnical===true;
+    let unreadTechnical=baseTechnical;
     for(const row of rows){
       // Cards and requisites are part of the same technical notification.
       // The leading text owns both the preview and the unread indicator.
@@ -6000,9 +6010,13 @@ document.addEventListener("click", (e) => {
       const at=time(row.createdAt);
       if(at>=time(lastAt)){lastAt=row.createdAt;lastMessage=messagePreview(row);}
       if(row.sender!=='client'&&!row.readByClient&&!row.locallyRead&&at>state.readAt&&
-        (baseRead||time(row.sourceAt||row.createdAt)>baseAt))events.add(row.eventId||row.messageId);
+        (baseRead||time(row.sourceAt||row.createdAt)>baseAt)){
+        if(row.sender==='system')unreadTechnical=true;
+        else events.add(row.eventId||row.messageId);
+      }
     }
-    return {...order,lastAt,lastMessage,unread:(baseRead?0:Number(order.unread)||0)+events.size};
+    return {...order,lastAt,lastMessage,unreadTechnical,
+      unread:(baseRead?0:Number(order.unread)||0)+events.size+Number(unreadTechnical&&!baseTechnical)};
   }
   function paintChatSummary(){
     renderSavedOrdersSummary();
@@ -6730,6 +6744,58 @@ document.addEventListener("click", (e) => {
   }
   // Возврат из карточки — только чтение; явный выбор вызывается из кнопки.
   window.openOrderChat_=orderId=>openChat(orderId,false);
+  const pushButton=$('flowerChatPushButton');
+  let pushPublicKey='',pushSubscribedOrders='',pushSubscribing=false;
+  async function registerChatPush() {
+    if(!pushPublicKey||pushSubscribing||Notification.permission!=='granted')return;
+    const orders=api.proofs(savedOrders.filter(order=>order.syncState!=='unavailable'));
+    if(!orders.length)return;
+    const orderList=orders.map(order=>order.orderId).sort().join('|');
+    if(orderList===pushSubscribedOrders)return;
+    pushSubscribing=true;
+    try{
+      const worker=await navigator.serviceWorker.ready;
+      let subscription=await worker.pushManager.getSubscription();
+      if(!subscription){
+        const binary=atob((pushPublicKey+'=').replace(/-/g,'+').replace(/_/g,'/'));
+        subscription=await worker.pushManager.subscribe({userVisibleOnly:true,
+          applicationServerKey:Uint8Array.from(binary,char=>char.charCodeAt(0))});
+      }
+      assertSuccess(await api.post('chat_push_subscribe',{orders,subscription:subscription.toJSON()}));
+      pushSubscribedOrders=orderList;
+      pushButton.textContent='Уведомления подключены';
+    }finally{pushSubscribing=false;}
+  }
+  async function prepareChatPush() {
+    if(!pushButton||!savedOrders.length||!('serviceWorker' in navigator)||
+       !('Notification' in window)||!('PushManager' in window))return;
+    if(!pushPublicKey)try{
+      const config=await api.getConfig();
+      if(!/^[A-Za-z0-9_-]{87}$/.test(config.pushPublicKey||''))return;
+      pushPublicKey=config.pushPublicKey;
+    }catch{return;}
+    pushButton.hidden=Notification.permission==='denied';
+    if(Notification.permission==='granted')void registerChatPush().catch(()=>{});
+  }
+  pushButton?.addEventListener('click',async ()=>{
+    try{
+      const permission=Notification.permission==='granted'?'granted':await Notification.requestPermission();
+      if(permission==='granted')await registerChatPush();
+      else if(permission==='denied')pushButton.hidden=true;
+    }catch{showToast('Не удалось подключить уведомления. Попробуйте ещё раз.');}
+  });
+  const savedModal=$('savedOrdersModal');
+  if(pushButton&&savedModal&&typeof MutationObserver==='function'){
+    new MutationObserver(()=>{if(visible(savedModal))void prepareChatPush();})
+      .observe(savedModal,{attributes:true,attributeFilter:['style','aria-hidden','hidden']});
+  }
+  const pushOrderId=typeof window.location==='object'?new URLSearchParams(window.location.search).get('chat'):null;
+  if(pushOrderId&&api.proof(getOrder(pushOrderId))){
+    const url=new URL(window.location.href);
+    url.searchParams.delete('chat');
+    window.history.replaceState(null,'',url);
+    void openChat(pushOrderId,false);
+  }
   bindPanelButton('closeOrderChat',()=>visible($('orderChatAttachmentViewer'))?closeAttachmentViewer():closeChat());
   bindPanelButton('closeOrderChatAttachment',closeAttachmentViewer);
   bindPanelButton('orderChatMaxBack',()=>closeChat());
@@ -7969,4 +8035,84 @@ document.addEventListener("click", (e) => {
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initCrystalTouch, { once: true });
   else initCrystalTouch();
+})();
+
+/* Botanical Modal Fit: visual viewport, без сети и фоновых таймеров. */
+(() => {
+  const modal = document.getElementById('checkoutModal');
+  const box = modal?.querySelector('.checkout-box');
+  const vv = window.visualViewport;
+  if (!modal || !box || !vv) return;
+  let frame = 0;
+  let restingHeight = vv.height;
+  let restingWidth = window.innerWidth;
+  const visible = () => !modal.hidden && getComputedStyle(modal).display !== 'none';
+  const editing = () => {
+    const el = document.activeElement;
+    return el && box.contains(el) && el.matches('input:not([type="radio"]):not([type="checkbox"]):not([type="hidden"]), textarea');
+  };
+  const reset = () => {
+    modal.classList.remove('flower-keyboard-fit');
+    modal.style.removeProperty('--flower-checkout-vv-top');
+    modal.style.removeProperty('--flower-checkout-vv-height');
+  };
+  const setVar = (key, value) => {
+    if (modal.style.getPropertyValue(key) !== value) modal.style.setProperty(key, value);
+  };
+  function update() {
+    frame = 0;
+    const unzoomed = Math.abs(vv.scale - 1) < 0.02;
+    if (unzoomed && Math.abs(window.innerWidth - restingWidth) > 40) {
+      restingWidth = window.innerWidth;
+      restingHeight = Math.max(vv.height, window.innerHeight);
+    }
+    if (!visible()) {
+      if (modal.contains(document.activeElement)) document.activeElement.blur();
+      reset();
+      if (unzoomed) restingHeight = Math.max(vv.height, window.innerHeight);
+      return;
+    }
+    if (!unzoomed) { reset(); return; }
+    const inputActive = editing();
+    const wasOpen = modal.classList.contains('flower-keyboard-fit');
+    const heightLost = Math.max(restingHeight, window.innerHeight) - vv.height;
+    if (!(heightLost > 90 && (inputActive || wasOpen))) {
+      reset();
+      if (!inputActive) restingHeight = Math.max(vv.height, window.innerHeight);
+      return;
+    }
+    setVar('--flower-checkout-vv-top', Math.max(0, vv.offsetTop) + 'px');
+    setVar('--flower-checkout-vv-height', Math.max(1, vv.height) + 'px');
+    modal.classList.add('flower-keyboard-fit');
+    if (!inputActive) return;
+    const field = document.activeElement;
+    const a = field.getBoundingClientRect();
+    const b = box.getBoundingClientRect();
+    const top = b.top + box.clientTop;
+    const bottom = top + box.clientHeight;
+    // Прокручиваем только форму, не страницу каталога.
+    if (a.bottom > bottom - 12) box.scrollTop += a.bottom - bottom + 12;
+    else if (a.top < top + 12) box.scrollTop -= top + 12 - a.top;
+  }
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(update);
+  }
+  function viewportChanged() {
+    if (visible() || modal.classList.contains('flower-keyboard-fit')) schedule();
+    else if (Math.abs(vv.scale - 1) < 0.02) {
+      restingWidth = window.innerWidth;
+      restingHeight = Math.max(vv.height, window.innerHeight);
+    }
+  }
+  modal.addEventListener('focusin', schedule);
+  modal.addEventListener('focusout', schedule);
+  vv.addEventListener('resize', viewportChanged, {passive:true});
+  vv.addEventListener('scroll', viewportChanged, {passive:true});
+  window.addEventListener('resize', viewportChanged, {passive:true});
+  // Не следим за собственными изменениями CSS-переменных: лишь за сменой display.
+  let shown = visible();
+  new MutationObserver(() => {
+    const next = visible();
+    if (shown !== next) { shown = next; schedule(); }
+  }).observe(modal, {attributes:true, attributeFilter:['style','hidden','class']});
 })();

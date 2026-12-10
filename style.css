@@ -11464,3 +11464,163 @@ body {
   #flowerDataDialog .io-recovery { padding:5px 8px; }
   #flowerDataDialog .io-recovery p { margin-bottom:5px; }
 }
+
+/* Botanical Pearl Restore — только восстановление заказа. */
+#flowerDataDialog #flowerRestoreOrderBtn,
+#restoreOrderModal #restoreOrderSubmit {
+  --restore-crystal-depth: inset 0 0 0 1px #fff9,
+    inset 0 2px 3px #fff, inset 0 -3px 5px #bcb3a337,
+    0 3px 6px #625a4430;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 46px;
+  border: 1px solid #c9c6ba;
+  border-radius: 12px;
+  background:
+    linear-gradient(175deg, #ffffffec 0%, #fff8 18%, transparent 42%),
+    radial-gradient(ellipse at 98% 90%, #edd4b87a, transparent 48%),
+    radial-gradient(ellipse at 6% 96%, #e1d7ec90, transparent 50%),
+    linear-gradient(145deg, #faf9f2, #e8e7df 58%, #f8f6ef);
+  color: #41483f;
+  box-shadow: var(--restore-crystal-depth);
+  text-shadow: 0 1px 0 #fff;
+  font-weight: 800;
+  font-family: inherit;
+  cursor: pointer;
+  transition: box-shadow .15s, translate .15s;
+}
+#flowerDataDialog #flowerRestoreOrderBtn:not(:disabled):active,
+#restoreOrderModal #restoreOrderSubmit:not(:disabled):active {
+  box-shadow: inset 0 2px 6px #77736840, inset 0 -1px 2px #fff;
+  translate: 0 1px;
+}
+#flowerDataDialog #flowerRestoreOrderBtn:focus-visible,
+#restoreOrderModal #restoreOrderSubmit:focus-visible {
+  outline: 2px solid #8e867a;
+  outline-offset: 3px;
+}
+#restoreOrderModal #restoreOrderSubmit:disabled {
+  opacity: .58;
+  cursor: wait;
+}
+#flowerDataDialog .io-recovery {
+  background: radial-gradient(ellipse at 0 0,#fffdf7,transparent 70%),
+    linear-gradient(145deg,#f6f5ee,#eae9e1);
+  border-color: #d3d1c5;
+}
+#flowerDataDialog .io-recovery p { color: #5c6258; }
+
+/* Изолированное окно, не затрагивает чат и оформление заказа. */
+#restoreOrderModal {
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
+  padding: max(12px,env(safe-area-inset-top,0px))
+           max(12px,env(safe-area-inset-right,0px))
+           max(12px,env(safe-area-inset-bottom,0px))
+           max(12px,env(safe-area-inset-left,0px));
+  overflow: auto;
+}
+#restoreOrderModal .restore-order-sheet {
+  flex: 0 1 400px;
+  width: 100%;
+  min-width: 0;
+  max-width: 400px;
+  max-height: 100%;
+  margin: 0;
+  padding: 18px 18px 20px;
+  border: 1px solid #c9c7bc;
+  border-radius: 25px;
+  background:
+    radial-gradient(ellipse at 2% 0%,#f4e3ce80,transparent 54%),
+    radial-gradient(ellipse at 100% 0%,#e7dcec88,transparent 56%),
+    radial-gradient(ellipse at 0% 100%,#e3e9d680,transparent 60%),
+    linear-gradient(155deg,#fffefb,#f2f1e9);
+  box-shadow: inset 0 0 0 2px #fff9,inset 0 3px 5px #fff,
+    inset 0 -3px 7px #b4ae9822,0 12px 35px #31392a35;
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+#restoreOrderModal .order-chat-handle {
+  background: linear-gradient(#e0dfd7,#bdbfb3);
+  height: 3px;
+  width: 32px;
+  margin: -7px auto 13px;
+}
+#restoreOrderModal .order-chat-eyebrow {
+  width: fit-content;
+  max-width: calc(100% - 44px);
+  margin: 0 44px 9px 0;
+  padding: 4px 9px;
+  border: 1px solid #d6d3c7;
+  border-radius: 999px;
+  background: linear-gradient(150deg,#fffef9,#eae8df);
+  box-shadow: inset 0 1px 2px white;
+  color: #66695e;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .45px;
+}
+#restoreOrderModal #restoreOrderTitle {
+  margin: 0 34px 18px 0;
+  color: #3e473c;
+  font-size: clamp(20px,5.5vw,25px);
+  line-height: 1.18;
+  letter-spacing: -.5px;
+  font-weight: 800;
+}
+#restoreOrderModal #closeRestoreOrder {
+  top: 14px;
+  right: 14px;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid #d3d0c4;
+  border-radius: 50%;
+  background: linear-gradient(145deg,#fffefb,#e7e5dc);
+  box-shadow: inset 0 2px 2px #fff,0 2px 4px #635c4524;
+  color: #63685e;
+  font-size: 22px;
+  line-height: 1;
+}
+#restoreOrderModal label {
+  margin: 13px 0 6px;
+  color: #50574c;
+  font-size: 15px;
+  font-weight: 700;
+}
+#restoreOrderModal input {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 12px;
+  border: 1px solid #d4d2c8;
+  border-radius: 13px;
+  background: linear-gradient(180deg,#fdfcf8,#fff);
+  box-shadow: inset 0 2px 4px #7f7a6220,0 1px 0 #fff;
+  color: #3b4339;
+  font-size: 16px;
+}
+#restoreOrderModal input:focus {
+  border-color: #a4a497;
+  box-shadow: inset 0 1px 3px #7f7a6217,0 0 0 3px #b7ad9c40;
+  outline: none;
+}
+#restoreOrderModal #restoreOrderSubmit {
+  min-height: 49px;
+  margin-top: 17px;
+  font-size: 17px;
+}
+#restoreOrderModal .flower-restore-hint {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: #64685d;
+}
+@media (max-width:350px) {
+  #restoreOrderModal .restore-order-sheet { padding-inline: 14px; }
+  #restoreOrderModal #restoreOrderTitle { font-size: 20px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #flowerDataDialog #flowerRestoreOrderBtn,
+  #restoreOrderModal #restoreOrderSubmit { transition: none; }
+}

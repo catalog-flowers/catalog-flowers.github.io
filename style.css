@@ -11375,3 +11375,92 @@ body {
     height: 18px;
   }
 }
+
+
+/* Botanical Information — a single compact sheet. */
+#flowerDataDialog.info-one {box-sizing:border-box;width:min(438px,calc(100% - 22px));max-width:438px;max-height:calc(100vh - 24px);max-height:calc(100dvh - max(12px,env(safe-area-inset-top)) - max(12px,env(safe-area-inset-bottom)));margin:auto;padding:0;border:1px solid #fffef9;border-radius:26px;background:linear-gradient(145deg,#fffef9,#f7f6ec 65%,#eef1e6);box-shadow:0 20px 60px #25341e55,inset 0 1px 2px #fff;color:#34432b;overflow:hidden;font-family:inherit;}
+#flowerDataDialog.info-one[open]{display:flex;flex-direction:column;}
+#flowerDataDialog.info-one::backdrop{background:#29322270;backdrop-filter:blur(7px);}
+#flowerDataDialog .io-header{flex:none;padding:15px 16px 10px;margin:0;gap:6px;align-items:center;}
+#flowerDataDialog h2{font-size:clamp(20px,5.4vw,25px);font-weight:800;line-height:1.12;letter-spacing:-.7px;margin:0;}
+#flowerDataDialog .io-header p{margin:4px 0 0;font-size:12px;color:#778267;font-weight:600;}
+#flowerDataDialog #closeFlowerData{flex:none;width:34px;height:34px;min-height:34px;padding:0;margin:0;border-radius:12px;background:linear-gradient(145deg,#fffef9,#e4e9d8);box-shadow:inset 0 1px 2px white,0 2px 3px #71805530;color:#53634a;font-size:23px;}
+#flowerDataDialog .io-scroll{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 10px;scrollbar-width:thin;}
+#flowerDataDialog #flowerDemoDataActions[hidden]{display:none!important;}
+#flowerDataDialog #flowerDemoDataActions:not([hidden]) ~ .io-content{display:none;}
+#flowerDataDialog .io-content{border-radius:18px;overflow:hidden;border:1px solid #d6deca;background:#f9f8ee;box-shadow:inset 0 1px 2px white;}
+#flowerDataDialog .io-section{padding:10px 12px;min-width:0;background:radial-gradient(ellipse at 0 0,#e2eac9,transparent 65%),linear-gradient(140deg,#f5f7e9,#fffdf7 80%);}
+#flowerDataDialog .io-pickup{border-top:1px solid #d8ddc8;background:radial-gradient(ellipse at 100% 0,#efdce8,transparent 75%),linear-gradient(145deg,#faf5f2,#f4f3e5);}
+#flowerDataDialog .io-title{display:flex;align-items:center;gap:7px;margin:0 0 7px;color:#4c6639;}
+#flowerDataDialog .io-title h3{margin:0;font-size:clamp(14px,4.2vw,17px);font-weight:800;line-height:1.17;letter-spacing:-.35px;}
+#flowerDataDialog .io-pickup .io-title{color:#78506a;}
+#flowerDataDialog .io-icon{width:19px;height:19px;flex:none;display:block;}
+#flowerDataDialog .io-title .io-icon{width:23px;height:23px;}
+#flowerDataDialog .io-lead{display:grid;grid-template-columns:minmax(0,1fr) 100px;gap:10px;align-items:center;min-height:78px;}
+#flowerDataDialog .io-date{font-size:clamp(24px,6.8vw,30px);font-weight:800;letter-spacing:-1.1px;line-height:1.05;color:#4b6a36;}
+#flowerDataDialog .io-pickup .io-date{color:#8e5575;}
+#flowerDataDialog .io-sub{font-size:14px;font-weight:600;line-height:1.2;margin-top:5px;color:#495640;}
+#flowerDataDialog .io-lead img{width:100%;height:83px;object-fit:cover;object-position:center;border-radius:11px;border:2px solid #fffef9;box-shadow:0 2px 5px #34462533;box-sizing:border-box;}
+#flowerDataDialog .io-facts{display:grid;gap:5px;margin:8px 0 0;}
+#flowerDataDialog .io-facts>div{display:flex;align-items:flex-start;gap:7px;font-size:12.5px;line-height:1.32;color:#46503e;}
+#flowerDataDialog .io-facts .io-icon{color:#6b844c;margin-top:1px;}
+#flowerDataDialog .io-facts b{font-weight:800;color:#38542b;}
+#flowerDataDialog .io-caution{display:flex;gap:6px;align-items:flex-start;margin:8px 0 0;padding-top:7px;border-top:1px solid #dcdac7;color:#796b4b;font-size:11.5px;line-height:1.3;}
+#flowerDataDialog .io-caution .io-icon{width:16px;height:16px;color:#a78a50;}
+#flowerDataDialog .io-weather{display:flex;align-items:center;gap:8px;margin-top:8px;padding:7px 9px;border-radius:10px;background:linear-gradient(125deg,#fff7d9,#f2e5b7);border:1px solid #e8d8a6;color:#745b2a;box-shadow:inset 0 1px 1px #fff9e7;}
+#flowerDataDialog .io-weather .io-icon{width:24px;height:24px;color:#a0823a;}
+#flowerDataDialog .io-weather b{display:block;font-size:13px;font-weight:800;line-height:1.15;}
+#flowerDataDialog .io-weather span{display:block;font-size:11.5px;line-height:1.3;margin-top:3px;}
+#flowerDataDialog .io-footer{flex:none;padding:10px 13px 13px;background:transparent;}
+#flowerDataDialog .io-recovery:has(button[hidden]){display:none;}
+#flowerDataDialog .io-footer:has(.io-recovery button[hidden]):has(>button[hidden]){display:none;}
+#flowerDataDialog .io-recovery p{font-size:12px;line-height:1.35;color:#626d59;margin:0 3px 8px;text-align:center;}
+#flowerDataDialog #flowerRestoreOrderBtn{margin:0;min-height:44px;padding:8px;gap:8px;border:1px solid #a5b88e;border-radius:13px;background:linear-gradient(160deg,#b3c597,#819b6b 28%,#587649 70%,#455e37);box-shadow:inset 0 2px 2px #fff9,inset 0 -3px 5px #334a2a55,0 3px 6px #40553438;text-shadow:0 1px 2px #263e2c70;color:#fffef5;font-size:16px;font-weight:800;}
+#flowerDataDialog #flowerRetryOrderBtn{font-size:14px;min-height:40px;margin-top:6px;}
+#flowerDataDialog #flowerDataStatus:empty{display:none;}
+@media(max-height:700px){#flowerDataDialog .io-header{padding-block:10px 7px}#flowerDataDialog .io-section{padding-block:8px}#flowerDataDialog .io-lead img{height:74px}#flowerDataDialog .io-lead{min-height:74px}#flowerDataDialog .io-footer{padding-block:7px 10px}}
+@media(max-width:350px){#flowerDataDialog .io-section{padding:9px}#flowerDataDialog .io-lead{grid-template-columns:minmax(0,1fr) 85px;}#flowerDataDialog .io-lead img{height:74px;}#flowerDataDialog .io-facts>div{font-size:12px;}#flowerDataDialog .io-header{padding-inline:12px;}}
+
+/* Botanical Information — refined compact layout */
+#flowerDataDialog .io-lead {grid-template-columns:minmax(0,1fr) 92px;gap:8px;min-height:70px;}
+#flowerDataDialog .io-lead img {height:70px;}
+#flowerDataDialog .io-delivery .io-sub {margin-top:5px;line-height:1.15;}
+#flowerDataDialog .io-pickup .io-lead {grid-template-columns:minmax(0,1fr) 88px;gap:8px;}
+#flowerDataDialog .io-pickup .io-lead-copy {display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:9px;min-width:0;}
+#flowerDataDialog .io-pickup .io-date {font-size:clamp(20px,6.5vw,27px);white-space:nowrap;letter-spacing:-.7px;}
+#flowerDataDialog .io-pickup .io-sub {border-left:1px solid #c9a9bc;padding-left:9px;margin:0;font-size:12px;line-height:1.18;}
+#flowerDataDialog .io-pickup .io-sub b {font-size:14px;white-space:nowrap;color:#75435f;font-weight:800;}
+#flowerDataDialog .io-caution {align-items:center;margin:8px 0 0;padding:8px 9px;border:1px solid #e4b7a5;border-radius:11px;background:linear-gradient(135deg,#fff1e8,#f7ddd3);color:#803d30;font-size:12px;line-height:1.28;box-shadow:inset 0 1px 1px #fffcf8;}
+#flowerDataDialog .io-caution .io-icon {width:23px;height:23px;color:#b4543e;}
+#flowerDataDialog .io-caution b {color:#963e2d;font-weight:800;}
+#flowerDataDialog .io-footer {padding:8px 10px 11px;}
+#flowerDataDialog .io-recovery {padding:10px 9px 9px;border:1px solid #cbd6be;border-radius:17px;background:radial-gradient(ellipse at 12% 0%,#fffdf4,transparent 75%),linear-gradient(145deg,#f3f5e9,#e2e9d8);box-shadow:inset 0 1px 2px #fff,0 2px 5px #53674414;}
+#flowerDataDialog .io-recovery p {margin:0 3px 8px;color:#52634b;font-size:12px;line-height:1.35;}
+#flowerDataDialog #flowerRestoreOrderBtn {width:100%;border-radius:11px;}
+@media(max-height:700px){#flowerDataDialog .io-header{padding-block:8px 6px}#flowerDataDialog .io-section{padding-block:7px}#flowerDataDialog .io-lead{min-height:60px}#flowerDataDialog .io-lead img{height:60px}#flowerDataDialog .io-caution{padding-block:6px;margin-top:6px}#flowerDataDialog .io-recovery{padding-block:7px}#flowerDataDialog .io-footer{padding-block:6px 8px}#flowerDataDialog .io-weather{margin-top:6px}}
+@media(max-width:350px){#flowerDataDialog .io-pickup .io-lead{grid-template-columns:minmax(0,1fr) 70px;gap:6px}#flowerDataDialog .io-pickup .io-lead-copy{gap:6px}#flowerDataDialog .io-pickup .io-sub{font-size:11px;padding-left:6px}#flowerDataDialog .io-pickup .io-sub b{font-size:12px}#flowerDataDialog .io-pickup .io-date{font-size:21px}#flowerDataDialog .io-lead img{height:64px}#flowerDataDialog .io-lead{min-height:64px}}
+
+/* Botanical Information — responsive final details. */
+#flowerDataDialog.info-one { max-height:calc(100dvh - max(12px,env(safe-area-inset-top,0px)) - max(12px,env(safe-area-inset-bottom,0px))); }
+#flowerDataDialog .io-scroll { flex:0 1 auto; min-height:0; -webkit-overflow-scrolling:touch; }
+#flowerDataDialog .io-lead img { display:block; object-fit:cover; object-position:50% 50%; }
+#flowerDataDialog .io-pickup .io-lead-copy > * { min-width:0; }
+#flowerDataDialog .io-delivery .io-sub { overflow-wrap:normal; }
+@media (max-width:350px) {
+  #flowerDataDialog .io-delivery .io-lead { grid-template-columns:minmax(0,1fr) 76px; gap:6px; }
+  #flowerDataDialog .io-delivery .io-date { font-size:clamp(20px,7vw,24px); letter-spacing:-.7px; }
+  #flowerDataDialog .io-delivery .io-sub { font-size:12px; }
+  #flowerDataDialog .io-pickup .io-date { font-size:20px; }
+  #flowerDataDialog .io-pickup .io-sub { font-size:11px; }
+  #flowerDataDialog .io-pickup .io-sub b { font-size:12px; }
+}
+@media (max-width:300px) {
+  #flowerDataDialog .io-pickup .io-lead-copy { grid-template-columns:1fr; gap:4px; }
+  #flowerDataDialog .io-pickup .io-sub { border-left:0; padding-left:0; }
+}
+@media (max-height:450px) and (orientation:landscape) {
+  #flowerDataDialog .io-header { padding-block:6px; }
+  #flowerDataDialog .io-footer { padding-block:5px; }
+  #flowerDataDialog .io-recovery { padding:5px 8px; }
+  #flowerDataDialog .io-recovery p { margin-bottom:5px; }
+}

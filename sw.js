@@ -3,6 +3,7 @@ const CACHE = 'flower-product-images-v1';
 const OFFLINE_CACHE = 'flower-pwa-offline-20261210-notifications';
 const OFFLINE_URL = new URL('./offline.html', self.registration.scope).href;
 const allowedByClient = new Map();
+const diagnosticClients = new Set();
 const pending = new Map();
 const primeQueue = new Set();
 const priming = new Set();
@@ -65,23 +66,27 @@ function photoAllowed(clientId, value) {
   } catch { return false; }
 }
 
+// A cache hit or completed cache.put is different from a successful HTTP fetch.
 async function cachePhoto(request, mayStore) {
   let cache;
   try {
     cache = await caches.open(CACHE);
     const hit = await cache.match(request);
-    if (hit) return { response: hit, stored: Promise.resolve() };
+    if (hit) return { response: hit, source: 'hit', stored: Promise.resolve({ok:true}) };
   } catch { /* Storage is optional; the normal network path still works. */ }
 
-  if (!mayStore || !cache) return { response: await fetch(request), stored: Promise.resolve() };
+  if (!mayStore || !cache) return { response: await fetch(request), source: 'network', stored: Promise.resolve({ok:false,reason:mayStore?'storage':'not-allowed'}) };
   const url = request.url;
-  if (!pending.has(url)) {
+  const joined = pending.has(url);
+  if (!joined) {
     const task = (async () => {
       const response = await fetch(request, { credentials: 'omit' });
-      const stored = response.type === 'opaque' ||
-          (response.ok && response.headers.get('content-type')?.startsWith('image/'))
-        ? Promise.resolve().then(() => cache.put(request, response.clone())).catch(() => undefined)
-        : Promise.resolve();
+      const cacheable = response.type === 'opaque' ||
+          (response.ok && response.headers.get('content-type')?.startsWith('image/'));
+      const stored = cacheable ? cache.put(request, response.clone()).then(
+        () => ({ok:true,at:Date.now()}),
+        error => ({ok:false,reason:error?.name==='QuotaExceededError'?'quota':'storage'})
+      ) : Promise.resolve({ok:false,reason:'response'});
       return { response, stored };
     })();
     pending.set(url, task);
@@ -90,7 +95,7 @@ async function cachePhoto(request, mayStore) {
     }).catch(() => undefined);
   }
   const result = await pending.get(url);
-  return { response: result.response.clone(), stored: result.stored };
+  return { response: result.response.clone(), stored: result.stored, source: joined?'joined':'network' };
 }
 
 function primePhotos(urls) {
@@ -117,28 +122,32 @@ self.addEventListener('message', event => {
   if (event.data?.type === 'flower-product-photos' && Array.isArray(event.data.urls)) {
     const urls = [...new Set(event.data.urls.slice(0, 5000).map(publicPhoto).filter(Boolean))];
     allowedByClient.set(client, new Set(urls));
+    if (event.data.diagnostics) diagnosticClients.add(client); else diagnosticClients.delete(client);
     if (urls.length && event.data.warm === true) event.waitUntil(primePhotos(urls.slice(0, 24)));
     else if (urls.length && event.data.warm === 'all') event.waitUntil(primePhotos(urls.slice(0, 24))); // compatibility: never warm the whole catalogue
   } else if (event.data?.type === 'flower-photo-prefetch' && Array.isArray(event.data.urls) && event.ports[0]) {
     const port = event.ports[0];
-    const urls = [...new Set(event.data.urls.slice(0,4).map(publicPhoto).filter(url => url && photoAllowed(client,url)))];
+    const urls = [...new Set(event.data.urls.slice(0,16).map(publicPhoto).filter(url => url && photoAllowed(client,url)))];
     event.waitUntil((async () => {
-      const ready = await Promise.all(urls.map(async url => {
+      const results = await Promise.all(urls.map(async url => {
         try {
-          const {response, stored} = await cachePhoto(new Request(url, {mode:'no-cors',credentials:'omit'}), true);
+          const {response, stored, source} = await cachePhoto(new Request(url, {mode:'no-cors',credentials:'omit'}), true);
           void response.body?.cancel().catch(() => undefined);
-          await stored;
-          // Opaque responses cannot be validated until used by an image element.
-          return response.type === 'opaque' || response.ok ? url : null;
-        } catch { return null; }
+          const saved = await stored;
+          return {url,source,ok:saved.ok,reason:saved.reason,at:saved.at,opaque:response.type==='opaque'};
+        } catch { return {url,ok:false,reason:'network'}; }
       }));
-      port.postMessage({ready:ready.filter(Boolean)});
+      port.postMessage({protocol:2,results,ready:results.filter(r=>r.ok).map(r=>r.url)});
       port.close();
     })());
   } else if (event.data?.type === 'flower-photo-invalid') {
     const url = publicPhoto(event.data.url);
     if (photoAllowed(client, url)) {
-      event.waitUntil(caches.open(CACHE).then(cache => cache.delete(url)).catch(() => undefined));
+      event.waitUntil((async () => {
+        const task=pending.get(url);
+        if(task) await task.then(r=>r.stored).catch(()=>undefined);
+        await (await caches.open(CACHE)).delete(url);
+      })().catch(() => undefined));
     }
   }
 });
@@ -163,5 +172,11 @@ self.addEventListener('fetch', event => {
   event.respondWith(result.then(({response}) => response)
     .catch(() => new Response(null, { status: 504, statusText: 'Image unavailable' })));
   // Hold worker alive for the write, but never block the image response on it.
-  event.waitUntil(result.then(({stored}) => stored).catch(() => undefined));
+  event.waitUntil(result.then(async ({stored,source,response}) => {
+    const saved = await stored;
+    if (diagnosticClients.has(event.clientId) && photoAllowed(event.clientId,request.url)) {
+      const client = await self.clients.get(event.clientId);
+      client?.postMessage({type:'flower-photo-observed',url:request.url,source,ok:saved.ok,at:saved.at,opaque:response.type==='opaque'});
+    }
+  }).catch(() => undefined));
 });

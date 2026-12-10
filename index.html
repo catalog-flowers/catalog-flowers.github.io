@@ -32,6 +32,12 @@
 </script>
 
 
+  <script>
+  if (!window.__flowerBrowserBlocked && new URLSearchParams(location.search).get('performance') === '1') {
+    document.write('<script src="./performance-monitor.js?v=2"><\/script>');
+  }
+  </script>
+
   <link rel="manifest" href="./manifest.json?v=20261209-farewell1">
 
   <meta name="theme-color" content="#e8e4dc">
@@ -47,7 +53,7 @@
 
   <link
     rel="stylesheet"
-  href="./style.css?v=20261210-adaptive-prefetch2"
+  href="./style.css?v=20261210-smart-cache1"
   />
 
 
@@ -91,6 +97,8 @@
   Подготавливаем каталог…
 </div>
 </div>
+
+  <script>window.__botanicalPreparationStart = performance.now();</script>
 
   <div class="app">
 
@@ -1141,7 +1149,7 @@
 
 <script>
 if (!window.__flowerBrowserBlocked) {
-  document.write('<script src="./script.js?v=20261210-adaptive-prefetch2"><\/script>');
+  document.write('<script src="./script.js?v=20261210-smart-cache1"><\/script>');
 }
 </script>
 

@@ -907,7 +907,7 @@ function flowerPhotoFallback(img, original, placeholder) {
   function publish(warm = false) {
     const controller = serviceWorker.controller;
     if (!controller) return false;
-    try { controller.postMessage({ type: 'flower-product-photos', urls, warm }); }
+    try { controller.postMessage({ type: 'flower-product-photos', urls, warm, diagnostics:Boolean(window.BotanicalPerf) }); }
     catch { return false; }
     lastPublishedController = controller; lastPublishedUrls = urls;
     return true;
@@ -937,8 +937,8 @@ function flowerPhotoFallback(img, original, placeholder) {
       return new Promise(resolve => {
         const channel = new MessageChannel();
         const finish = value => { clearTimeout(timer); channel.port1.close(); resolve(value); };
-        const timer = setTimeout(() => finish(null), 12000);
-        channel.port1.onmessage = event => finish(Array.isArray(event.data?.ready) ? event.data.ready : null);
+        const timer = setTimeout(() => finish(null), 45000);
+        channel.port1.onmessage = event => finish(event.data?.protocol === 2 && Array.isArray(event.data.results) ? event.data.results : null);
         try { controller.postMessage({type:'flower-photo-prefetch', urls:batch}, [channel.port2]); }
         catch { channel.port2.close(); finish(null); }
       });
@@ -947,6 +947,10 @@ function flowerPhotoFallback(img, original, placeholder) {
 
   serviceWorker.addEventListener('controllerchange', () => {
     publish(false);
+    if (warmRemainingProductImages.state) warmRemainingProductImages();
+  });
+  serviceWorker.addEventListener('message', event => {
+    if (event.data?.type === 'flower-photo-observed') window.BotanicalPerf?.cacheObserved?.(event.data);
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') publish();
@@ -2446,7 +2450,7 @@ function testProductImageHost(productList, timeoutMs = 5000) {
     document.removeEventListener('touchmove', stop, true);
     document.removeEventListener('wheel', stop, true);
     document.removeEventListener('keydown', stopKeys, true);
-    // Start the low-priority queue only after the user can see the catalogue.
+    // Continue the already-started cache queue after the overlay closes.
     if (catalogReady) warmRemainingProductImages();
   });
   observer.observe(screen.parentNode, {childList:true});
@@ -2532,106 +2536,141 @@ function showCatalogConnectionError(message) {
     "</div>";
 }
 
-// Botanical Smart Render: bounded DOM, row-aligned window, cached row heights.
-// Four bounded background requests, independent of the virtual DOM.
-// Pause new batches while the user scrolls or the page is hidden.
+// Botanical Smart Cache 1.0 — full-list disk prefetch, independent of Smart Render.
+// A slot is refilled immediately when its own cache write completes; no batch barrier.
+// No new Image(), DOM nodes, or fixed delay between successful requests.
 function warmRemainingProductImages() {
   const state = warmRemainingProductImages.state ||= {
-    ready:new Set(), attempts:new Map(), running:false, timer:0, lastScroll:0,
-    lastY:window.scrollY, direction:1, inactive:false, unsupportedWorker:null
+    ready:new Set(), attempts:new Map(), active:new Set(), scheduled:false,
+    lastY:window.scrollY, direction:1, inactive:false, controller:null,
+    blocked:null, limit:8, ceiling:16, epoch:null, previousRate:null, invalid:new Set(),
+    list:[], signature:'', peak:0, failed:0, quotaFailures:0
   };
-  clearTimeout(state.timer);
-  if (!catalogReady || document.hidden || state.inactive || state.running ||
-      document.getElementById('loadingScreen') ||
-      document.querySelector('.header')?.classList.contains('season-closed')) return;
-  const delay = Math.max(0, 220 - (performance.now() - state.lastScroll));
-  state.timer = setTimeout(async () => {
-    if (state.running || state.inactive || document.hidden || !catalogReady ||
-        document.getElementById('loadingScreen') ||
-        document.querySelector('.header')?.classList.contains('season-closed')) return;
-    const mounted = new Set();
-    for (const img of catalog.querySelectorAll('.product-image img')) {
-      const url = img.dataset.photoUrl;
-      if (!url) continue;
-      if (img.complete && img.naturalWidth && img.getAttribute('src') === url) state.ready.add(url);
-      else if (!img.complete) mounted.add(url);
+  if (state.scheduled) return;
+  state.scheduled = true;
+  queueMicrotask(() => {
+    state.scheduled = false;
+    if (!products.length || document.hidden || state.inactive || navigator.onLine === false ||
+        document.querySelector('.header')?.classList.contains('season-closed') ||
+        document.querySelector('#loadingScreen .loading-error')) return;
+    const controller = navigator.serviceWorker?.controller;
+    if (!controller || !window.FlowerPhotoCache) return; // Normal <img> loading remains available.
+    if (state.controller !== controller) {
+      state.controller = controller; state.blocked = null; state.attempts.clear();
+      state.epoch = null; state.previousRate = null; state.limit=8; state.ceiling=16;
     }
+    const all = [...new Set(products.map(p=>flowerPhotoUrl(p.image,'400x0')).filter(url=>/^https:\/\//i.test(url)))];
+    const signature = all.join('\n');
+    if (signature !== state.signature) {
+      state.signature = signature; state.list = all;
+      const allowed = new Set(all);
+      for (const url of state.ready) if (!allowed.has(url)) state.ready.delete(url);
+      for (const url of state.attempts.keys()) if (!allowed.has(url)) state.attempts.delete(url);
+    }
+    if (state.blocked) return;
     const list = catalogRenderedProducts;
     const visibleId = captureCatalogViewport().productId;
-    const index = Math.max(0, list.findIndex(p => String(p.id) === visibleId));
+    const index = Math.max(0, list.findIndex(p=>String(p.id)===visibleId));
     const ordered = state.direction > 0
       ? [...list.slice(index), ...list.slice(0,index).reverse()]
       : [...list.slice(0,index+1).reverse(), ...list.slice(index+1)];
-    const batch = [], seen = new Set();
-    for (const p of [...ordered, ...products]) {
-      const url = flowerPhotoUrl(p.image, '400x0');
-      if (!/^https:\/\//i.test(url) || seen.has(url) || mounted.has(url) ||
-          state.ready.has(url) || (state.attempts.get(url)||0) >= 2) continue;
-      seen.add(url); batch.push(url);
-      if (batch.length === 4) break;
+    const candidates = [...new Set([...ordered.map(p=>flowerPhotoUrl(p.image,'400x0')), ...all])];
+    const eligible = new Set(all);
+    function tune(result) {
+      if (!result?.ok) {
+        state.failed++;
+        if (result?.reason==='quota' && ++state.quotaFailures>=2) state.blocked='quota';
+        else if (result?.reason==='storage') state.blocked='storage';
+        state.limit=Math.max(6,state.limit-2); state.epoch=null; state.previousRate=null;
+        return;
+      }
+      if (result.source!=='network') return; // Cache hits cannot inflate network throughput.
+      const now=performance.now();
+      const epoch=state.epoch ||= {start:now,count:0,limit:state.limit};
+      if (epoch.limit!==state.limit) {state.epoch=null;return;}
+      if (++epoch.count<16 || now-epoch.start<500) return;
+      const rate=(epoch.count-1)*1000/Math.max(1,now-epoch.start);
+      if (state.previousRate!==null && rate<state.previousRate*0.9) {
+        state.limit=Math.max(6,state.limit-2); state.ceiling=state.limit; state.previousRate=null;
+      } else {
+        state.previousRate=rate;
+        if (state.limit<state.ceiling) state.limit=Math.min(state.ceiling,state.limit+2);
+      }
+      state.epoch=null;
     }
-    if (!batch.length) return;
-    state.running = true;
-    let ready = null;
-    const controller = navigator.serviceWorker?.controller;
-    try {
-      if (controller && controller !== state.unsupportedWorker) {
-        ready = await window.FlowerPhotoCache?.prefetch(batch);
-        if (ready == null) state.unsupportedWorker = controller;
-      }
-      if (ready == null && !document.hidden && !state.inactive) {
-        // First visit / unsupported worker: let the browser cache the same URL.
-        ready = (await Promise.all(batch.map(url => new Promise(resolve => {
-          const image = new Image();
-          let finished = false;
-          const finish = ok => {
-            if (finished) return; finished = true; clearTimeout(timer);
-            image.onload = image.onerror = null;
-            if (!ok) image.removeAttribute('src');
-            resolve(ok ? url : null);
-          };
-          const timer = setTimeout(() => finish(false), 12000);
-          image.decoding = 'async'; image.fetchPriority = 'low';
-          image.onload = () => finish(true); image.onerror = () => finish(false);
-          image.src = url;
-        })))).filter(Boolean);
-      }
-      if (ready != null) {
-        for (const url of batch) {
-          if (ready.includes(url)) state.ready.add(url);
-          else state.attempts.set(url, (state.attempts.get(url)||0)+1);
+    for (const url of candidates) {
+      if (state.active.size>=state.limit) break;
+      if (!eligible.has(url) || state.ready.has(url) || state.active.has(url) || (state.attempts.get(url)||0)>=2) continue;
+      state.active.add(url); state.peak=Math.max(state.peak,state.active.size);
+      window.BotanicalPerf?.prefetchStart(1);
+      void (async () => {
+        let result=null;
+        try {
+          const results=await window.FlowerPhotoCache.prefetch([url]);
+          result=results?.find(item=>item.url===url)||null;
+          if (result?.ok && !state.invalid.has(url)) {state.ready.add(url); state.attempts.delete(url);}
+          else if (controller===navigator.serviceWorker?.controller) {
+            // Old worker / timeout: stop instead of decoding via a fallback Image storm.
+            if (!results) state.blocked='worker-unavailable';
+            else state.attempts.set(url,(state.attempts.get(url)||0)+1);
+          }
+          if (controller===state.controller) tune(result);
+          if (result) window.BotanicalPerf?.cacheObserved?.(result,true);
+        } catch {state.attempts.set(url,(state.attempts.get(url)||0)+1);}
+        finally {
+          state.active.delete(url);
+          window.BotanicalPerf?.prefetchEnd(1,result?.ok?1:0);
+          warmRemainingProductImages();
         }
-      }
-    } catch {
-      for (const url of batch) state.attempts.set(url, (state.attempts.get(url)||0)+1);
-    } finally {
-      state.running = false;
-      warmRemainingProductImages();
+      })();
     }
-  }, delay);
+  });
 }
 window.addEventListener('scroll', () => {
   const state = warmRemainingProductImages.state;
   if (!state) return;
-  const y = window.scrollY;
-  if (y !== state.lastY) state.direction = y > state.lastY ? 1 : -1;
-  state.lastY = y; state.lastScroll = performance.now();
-  warmRemainingProductImages();
+  const y=window.scrollY;
+  if (y!==state.lastY) state.direction=y>state.lastY?1:-1;
+  state.lastY=y;
+  // Reprioritize the next free slot; never cancel or pause the running downloads.
+  if (state.active.size<state.limit) warmRemainingProductImages();
 }, {passive:true});
 document.addEventListener('visibilitychange', () => {
-  if (warmRemainingProductImages.state) warmRemainingProductImages();
+  if (warmRemainingProductImages.state && !document.hidden) warmRemainingProductImages();
+});
+window.addEventListener('online', () => {
+  const state=warmRemainingProductImages.state;
+  if (state) {state.attempts.clear(); if(state.blocked==='worker-unavailable')state.blocked=null;warmRemainingProductImages();}
 });
 window.addEventListener('pagehide', () => {
-  const state = warmRemainingProductImages.state;
-  if (state) {state.inactive = true; clearTimeout(state.timer);}
+  const state=warmRemainingProductImages.state; if(state)state.inactive=true;
 });
 window.addEventListener('pageshow', () => {
-  const state = warmRemainingProductImages.state;
-  if (state) {state.inactive = false; warmRemainingProductImages();}
+  const state=warmRemainingProductImages.state; if(state){state.inactive=false;warmRemainingProductImages();}
 });
-document.addEventListener('load', event => {
-  if (event.target?.matches?.('.product-image img') && warmRemainingProductImages.state && !warmRemainingProductImages.state.running) warmRemainingProductImages();
-}, true);
+// A decoded error can invalidate an opaque entry; leave retry to normal image loading.
+document.addEventListener('error', event => {
+  const state=warmRemainingProductImages.state;
+  if (!state || !event.target?.matches?.('.product-image img')) return;
+  const url=event.target.dataset.photoUrl;
+  if (url) {state.invalid.add(url);state.ready.delete(url);state.attempts.set(url,2);}
+},true);
+document.addEventListener('load',event=>{
+  const s=warmRemainingProductImages.state,img=event.target;
+  if(!s||!img?.matches?.('.product-image img'))return;
+  const url=img.dataset.photoUrl;
+  if(s.invalid.has(url)&&img.naturalWidth&&img.getAttribute('src')===url){s.invalid.delete(url);s.attempts.delete(url);warmRemainingProductImages();}
+},true);
+window.BotanicalCacheStatus = (cacheKeys = null) => {
+  const s=warmRemainingProductImages.state;
+  if(!s)return null;
+  const keys=Array.isArray(cacheKeys)?new Set(cacheKeys):null;
+  return {total:s.list.length,confirmed:s.list.filter(url=>s.ready.has(url)).length,
+    actualCached:keys?s.list.filter(url=>keys.has(url)).length:null,
+    inFlight:s.active.size,limit:s.limit,peak:s.peak,failed:s.failed,
+    exhausted:s.list.filter(url=>(s.attempts.get(url)||0)>=2&&!s.ready.has(url)).length,
+    blocked:s.blocked,controlled:Boolean(navigator.serviceWorker?.controller)};
+};
 
 function renderProducts(viewport = null) {
   window.FlowerUI?.renderCategories?.(products);
@@ -5493,8 +5532,10 @@ catalog.innerHTML = `
 `;
 
 
+window.BotanicalPerf?.mark("catalogRequestStartMs", performance.now());
 loadCatalogData()
   .then(async (data) => {
+    window.BotanicalPerf?.mark("catalogDataReadyMs", performance.now());
     const initialCatalogLoadSource = catalogLastLoadSource;
 
     if (isSeasonClosedResponse(data)) {
@@ -5527,10 +5568,15 @@ loadCatalogData()
       new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))),
       new Promise(resolve => setTimeout(resolve, 250)),
     ]);
-    const [initialImages] = await Promise.all([
-      waitForInitialProductImages(24, 8000),
-      new Promise((resolve) => setTimeout(resolve, 200)),
-    ]);
+    const initialPhotoStart = performance.now();
+    const initialPhotoPromise = waitForInitialProductImages(24, 8000);
+    warmRemainingProductImages(); // Use preparation time as well as the open catalogue.
+    const initialImages = await initialPhotoPromise;
+    window.BotanicalPerf?.mark("initialPhotosMs", performance.now() - initialPhotoStart);
+    window.BotanicalPerf?.mark("initialPhotosReadyAtMs", performance.now());
+    window.BotanicalPerf?.mark("initialPhotosLoaded", initialImages.loaded);
+    window.BotanicalPerf?.mark("initialPhotosTotal", initialImages.total);
+    window.BotanicalPerf?.mark("initialPhotosTimedOut", initialImages.timedOut);
 
     if (document.querySelector(".header")?.classList.contains("season-closed")) {
       return;
@@ -5547,6 +5593,10 @@ loadCatalogData()
       return;
     }
 
+    const minPreparationDelay = Math.max(0, 1500 - (performance.now() - (window.__botanicalPreparationStart ?? 0)));
+    window.BotanicalPerf?.mark("artificialWaitMs", minPreparationDelay);
+    if (minPreparationDelay) await new Promise(resolve => setTimeout(resolve, minPreparationDelay));
+    if (document.querySelector(".header")?.classList.contains("season-closed")) return;
     updateCart();
     catalogReady = true;
     catalogLastSuccessfulRefreshAt = Date.now();
@@ -5555,6 +5605,7 @@ loadCatalogData()
     const loadingScreen = document.getElementById("loadingScreen");
 
     const finishPreparation = () => {
+      window.BotanicalPerf?.mark("overlayClosedMs", performance.now());
       loadingScreen?.remove();
       if (!loadingScreen) warmRemainingProductImages();
       if (initialCatalogLoadSource === 'fresh-cache') void refreshCatalogInBackground();

@@ -11292,10 +11292,13 @@ color: #35472d;
   --flower-safe-bottom: env(safe-area-inset-bottom, 0px);
   --flower-safe-left: env(safe-area-inset-left, 0px);
 }
+/* Botanical Background Continuity: цвет под страницей для WebKit.
+   Непрозрачный нижний слой сохраняет исходный фон самой страницы. */
 html {
   min-height: 100%;
-  background-color: var(--color-bg);
-  background-image: var(--flower-page-light);
+  background-color: #e8e4dc;
+  background-image: var(--flower-page-light),
+    linear-gradient(var(--color-bg), var(--color-bg));
   background-repeat: no-repeat;
 }
 body {

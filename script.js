@@ -579,6 +579,7 @@ window.FLOWER_CATALOG_ENDPOINT = "https://script.google.com/macros/s/AKfycbwoi-L
     }
   });
   window.FlowerUI = { renderCategories, formatTileTitle, openProduct, openData, afterPanelPress,
+    closeProduct: () => { purchaseObserver?.disconnect(); purchaseObserver = null; activeCard = null; },
     matches: card => (!category || card.dataset.flowerCategory === category) && (!subtype || card.dataset.flowerSubtype === subtype),
     matchesProduct: product => (!category || product.category === category) && (!subtype || product.subtype === subtype),
     hasSelection: () => Boolean(category || subtype),
@@ -837,8 +838,6 @@ window.FLOWER_CATALOG_ENDPOINT = "https://script.google.com/macros/s/AKfycbwoi-L
   const serviceWorker = navigator.serviceWorker;
   if (!serviceWorker || !window.isSecureContext) return;
   let urls = [];
-  let fullWarmRequested = false;
-  let fullWarmPublished = false;
 
   function publicPhoto(value) {
     try {
@@ -852,10 +851,8 @@ window.FLOWER_CATALOG_ENDPOINT = "https://script.google.com/macros/s/AKfycbwoi-L
   function publish(warm = false) {
     const controller = serviceWorker.controller;
     if (!controller) return false;
-    if (warm === 'all' && fullWarmPublished) return true;
     try { controller.postMessage({ type: 'flower-product-photos', urls, warm }); }
     catch { return false; }
-    if (warm === 'all') fullWarmPublished = true;
     return true;
   }
 
@@ -872,19 +869,13 @@ window.FLOWER_CATALOG_ENDPOINT = "https://script.google.com/macros/s/AKfycbwoi-L
       const next = [...new Set(products.map(product => publicPhoto(product.image)).filter(Boolean))];
       if (next.length === urls.length && next.every((url, index) => url === urls[index])) return;
       urls = next;
-      fullWarmPublished = false;
-      publish(fullWarmRequested ? 'all' : true);
-    },
-    warmAll() {
-      fullWarmRequested = true;
-      return publish('all');
+      publish(false);
     },
     invalidatePhoto,
   };
 
   serviceWorker.addEventListener('controllerchange', () => {
-    fullWarmPublished = false;
-    publish(fullWarmRequested ? 'all' : true);
+    publish(false);
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') publish();
@@ -1800,6 +1791,7 @@ function showCatalogSeasonOpen() {
   document.getElementById("catalog").style.removeProperty("display");
   document.getElementById("catalogClosed").style.display = "none";
   document.querySelector(".header")?.classList.remove("season-closed");
+  scheduleCatalogWindow();
 }
 
 const catalogPdfLink = document.getElementById("catalogPdfLink");
@@ -1962,7 +1954,7 @@ async function refreshCatalogAvailabilityInBackground() {
   if (document.hidden || orderSending || !catalogReady || !products.length) {
     return null;
   }
-  if (window.FlowerPrototype?.isOnline && isDialogVisible(popup)) return null;
+  if (window.FlowerPrototype?.isOnline && (catalogPopupPending || isDialogVisible(popup))) return null;
   if (deferCatalogRefreshWhileChatOpen()) return null;
   if (catalogRefreshPromise) return catalogRefreshPromise;
   if (catalogAvailabilityRefreshPromise) {
@@ -1977,7 +1969,7 @@ async function refreshCatalogAvailabilityInBackground() {
       { cache: "no-store" },
       CATALOG_AVAILABILITY_REQUEST_TIMEOUT,
     );
-    if (window.FlowerPrototype?.isOnline && isDialogVisible(popup)) return null;
+    if (window.FlowerPrototype?.isOnline && (catalogPopupPending || isDialogVisible(popup))) return null;
     if (deferCatalogRefreshWhileChatOpen()) return null;
 
     if (isSeasonClosedResponse(data)) {
@@ -2210,7 +2202,7 @@ function applyCatalogProducts(
   const cartChanges = syncCartWithCatalog(products);
 
   if (catalogChanged || !catalog.children.length) {
-    renderProducts();
+    renderProducts(viewport);
     applyProductSearch();
   }
 
@@ -2297,7 +2289,7 @@ function observeProductTitleFitting(newCards) {
     (entries, observer) => {
       if (observer !== titleFitObserver) return;
       for (const entry of entries) {
-        if (entry.isIntersecting) visibleTitleCards.add(entry.target);
+        if (entry.isIntersecting && entry.target.isConnected) visibleTitleCards.add(entry.target);
         else visibleTitleCards.delete(entry.target);
       }
       if (visibleTitleCards.size) scheduleProductTitleFitting();
@@ -2322,7 +2314,6 @@ window.addEventListener("resize", () => {
   }, 100);
 });
 
-const catalogImageWarmers = new Set();
 
 function testProductImageHost(productList, timeoutMs = 5000) {
   const testImageUrl = String(
@@ -2470,74 +2461,45 @@ function showCatalogConnectionError(message) {
     "</div>";
 }
 
-function warmRemainingProductImages(startIndex = 24, concurrency = 3) {
-  const state = warmRemainingProductImages.state || (warmRemainingProductImages.state = {
-    attempted: new Set(), recovery: new Set(), queue: [],
-  });
+// Botanical Smart Render: bounded DOM, row-aligned window, cached row heights.
+function warmRemainingProductImages() {
   const placeholder = window.FlowerPrototype?.photoPlaceholder;
-  const images = Array.from(document.querySelectorAll(".product-image img"));
-  state.recovery = new Set(images
-    .filter(image => placeholder && image.getAttribute("src") === placeholder)
-    .map(image => image.getAttribute("data-photo-url"))
-    .filter(url => url && url !== placeholder));
-  // The worker warms the entire public photo list directly into persistent
-  // storage. Older browsers use the same list, not the 36 rendered tiles.
-  const workerWarms = window.FlowerPhotoCache?.warmAll?.() === true;
-  state.queue = [...new Set([
-    ...state.recovery,
-    ...(workerWarms ? [] : products.slice(startIndex).map(product => product.image)),
-  ])].filter(url => url && url !== placeholder && !state.attempted.has(url));
-
-  const loadNext = () => {
-    // The worker may become available while a first visit is warming photos.
-    // In that case only the small recovery queue remains in the page.
-    if (window.FlowerPhotoCache?.warmAll?.() === true) {
-      state.queue = state.queue.filter(url => state.recovery.has(url));
-    }
-    while (catalogImageWarmers.size < Math.min(3, concurrency) && state.queue.length) {
-      const url = state.queue.shift();
-      if (state.attempted.has(url)) continue;
-      state.attempted.add(url);
-      const image = new Image();
-      catalogImageWarmers.add(image);
-      const finish = (loaded) => {
-        image.onload = image.onerror = null;
-        catalogImageWarmers.delete(image);
-        if (loaded && state.recovery.delete(url)) {
-          // Restore just that photo, without rebuilding the card or the cart.
-          for (const tile of document.querySelectorAll(".product-image img")) {
-            if (tile.getAttribute("data-photo-url") === url &&
-                tile.getAttribute("src") === placeholder) tile.src = url;
-          }
-        } else if (!loaded) {
-          window.FlowerPhotoCache?.invalidatePhoto?.(url);
-        }
-        loadNext();
-      };
-      image.decoding = "async";
-      image.fetchPriority = "low";
-      image.onload = () => finish(true);
-      image.onerror = () => finish(false);
-      image.src = url;
-    }
-  };
-
-  // Даже если исходный загрузчик запрашивает десять, не нагружаем
-  // браузер больше трёх одновременных фоновых загрузок.
-  loadNext();
+  if (!placeholder) return;
+  const state = warmRemainingProductImages.state ||= new Set();
+  let retries = 0;
+  for (const image of catalog.querySelectorAll('.product-image img')) {
+    const url = image.dataset.photoUrl;
+    if (!url || url === placeholder || image.getAttribute('src') !== placeholder || state.has(url)) continue;
+    const rect = image.getBoundingClientRect();
+    if (rect.bottom < -window.innerHeight || rect.top > window.innerHeight * 2) continue;
+    state.add(url);
+    image.src = url;
+    if (++retries >= 4) break;
+  }
 }
 
-function renderProducts() {
-  const previousCount = catalogRenderedCount;
+function renderProducts(viewport = null) {
   window.FlowerUI?.renderCategories?.(products);
-  const selection = typeof searchInput === "undefined"
+  const selection = typeof searchInput === 'undefined'
     ? products : matchingCatalogProducts(normalizeSearchText(searchInput.value));
-  resetCatalogTiles(selection, Math.max(CATALOG_BATCH_SIZE, previousCount));
+  if (!viewport || !refreshMountedCatalogProducts(selection)) resetCatalogTiles(selection, viewport);
 }
 
-const CATALOG_BATCH_SIZE = 36;
+const CATALOG_INITIAL_COUNT = 24;
 let catalogRenderedProducts = [];
-let catalogRenderedCount = 0;
+let catalogWindowStart = 0, catalogWindowEnd = 0;
+let catalogColumns = 2, catalogRowGap = 9, catalogEstimate = 320;
+let catalogRowHeights = new Map(), catalogCards = new Map();
+let catalogTopSpacer = null, catalogBottomSpacer = null;
+let catalogLayoutWidth = 0, catalogLastScroll = 0, catalogRenderFrame = 0;
+let catalogAnimateInitial = true;
+let catalogPriorityStart = 0, catalogPriorityEnd = 8;
+let catalogPopupPending = false;
+const catalogSizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+  if (!catalogTopSpacer?.isConnected) return;
+  measureCatalogRows();
+}) : null;
+
 const productSearchIndex = new WeakMap();
 
 function productSearchText(product) {
@@ -2556,33 +2518,220 @@ ${product.available === true ? "" : "нет в наличии недоступе
   return productSearchIndex.get(product);
 }
 
-function resetCatalogTiles(selection, count = CATALOG_BATCH_SIZE) {
-  catalogRenderedProducts = selection;
-  catalogRenderedCount = 0;
-  renderCatalogBatch(false, count);
+function catalogGeometry() {
+  const style = getComputedStyle(catalog);
+  const columns = style.gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length;
+  const gap = parseFloat(style.rowGap) || 0;
+  const width = catalog.clientWidth;
+  return {columns: Math.max(1, Math.min(3, columns || (innerWidth >= 560 ? 3 : 2))), gap, width};
 }
-
-function appendCatalogBatchIfNear() {
-  if (catalogRenderedCount >= catalogRenderedProducts.length || !catalogReady) return;
-  const rect = catalog.getBoundingClientRect();
-  if (rect.height > 0 && rect.bottom < window.innerHeight + 640) renderCatalogBatch(true);
+function configureCatalogGeometry() {
+  const g = catalogGeometry();
+  catalogColumns = g.columns;
+  catalogRowGap = g.gap;
+  catalogLayoutWidth = g.width;
+  catalogEstimate = Math.max(230, (g.width - (g.columns - 1) * g.gap) / g.columns + 151);
 }
-
-const catalogPhotoObserver = "IntersectionObserver" in window ? new IntersectionObserver((entries) => {
-  for (const {target: image, isIntersecting} of entries) {
-    if (!isIntersecting) {
-      if (catalogReady) image.removeAttribute("src");
-    } else if (!image.getAttribute("src")) {
-      image.setAttribute("src", image.getAttribute("data-photo-url"));
-    }
+function catalogRowCount() { return Math.ceil(catalogRenderedProducts.length / catalogColumns); }
+function catalogRowHeight(row) { return catalogRowHeights.get(row) ?? catalogEstimate; }
+function catalogOffset(row) {
+  let height = 0;
+  for (let i = 0; i < row; i++) height += catalogRowHeight(i) + catalogRowGap;
+  return height;
+}
+function catalogContentTop() {
+  return catalog.getBoundingClientRect().top + (parseFloat(getComputedStyle(catalog).paddingTop) || 0);
+}
+function catalogRowAt(offset) {
+  const count = catalogRowCount();
+  let y = 0;
+  for (let row = 0; row < count; row++) {
+    y += catalogRowHeight(row) + catalogRowGap;
+    if (offset < y) return row;
   }
-}, {rootMargin: "1200px 0px"}) : null;
+  return Math.max(0, count - 1);
+}
+function measureCatalogRows() {
+  if (!catalogCards.size || !catalog.clientWidth) return;
+  const heights = new Map();
+  for (const [index, card] of catalogCards) {
+    const row = Math.floor(index / catalogColumns);
+    const height = card.offsetHeight;
+    if (height > 0) heights.set(row, Math.max(height, heights.get(row) || 0));
+  }
+  for (const [row, height] of heights) catalogRowHeights.set(row, height);
+}
+function makeCatalogSpacer() {
+  const spacer = document.createElement('div');
+  spacer.className = 'catalog-smart-spacer';
+  spacer.setAttribute('aria-hidden', 'true');
+  spacer.hidden = true;
+  return spacer;
+}
+function sizeCatalogSpacers(start, end) {
+  const firstRow = Math.floor(start / catalogColumns);
+  const lastRow = Math.ceil(end / catalogColumns);
+  const totalRows = catalogRowCount();
+  const top = firstRow ? Math.max(0, catalogOffset(firstRow) - catalogRowGap) : 0;
+  const bottom = lastRow < totalRows ? Math.max(0, catalogOffset(totalRows) - catalogOffset(lastRow) - catalogRowGap) : 0;
+  catalogTopSpacer.hidden = firstRow === 0;
+  catalogTopSpacer.style.height = top + 'px';
+  catalogBottomSpacer.hidden = lastRow >= totalRows;
+  catalogBottomSpacer.style.height = bottom + 'px';
+}
+function releaseCatalogCard(card) {
+  titleFitObserver?.unobserve(card);
+  visibleTitleCards.delete(card);
+  catalogSizeObserver?.unobserve(card);
+  const image = card.querySelector('.product-image img');
+  if (image) { image.removeAttribute('src'); image.removeAttribute('srcset'); }
+  card.remove();
+}
+function mountCatalogWindow(startRow, endRow, preserve = true) {
+  const start = startRow * catalogColumns;
+  const end = Math.min(catalogRenderedProducts.length, endRow * catalogColumns);
+  if (start === catalogWindowStart && end === catalogWindowEnd && catalogTopSpacer?.isConnected) return;
+  measureCatalogRows();
+  // Retain already-visible DOM nodes, including loaded pictures and controls.
+  const anchor = preserve ? [...catalogCards.entries()].find(([index, card]) => {
+    if (index < start || index >= end) return false;
+    const r = card.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight;
+  })?.[1] : null;
+  const anchorTop = anchor?.getBoundingClientRect().top;
+  for (const [index, card] of catalogCards) {
+    if (index < start || index >= end) { releaseCatalogCard(card); catalogCards.delete(index); }
+  }
+  // Only build new runs; never detach existing overlapping cards.
+  const newCards = [];
+  let index = start;
+  while (index < end) {
+    if (catalogCards.has(index)) { index++; continue; }
+    let next = index + 1;
+    while (next < end && !catalogCards.has(next)) next++;
+    const cards = createCatalogCards(index, next);
+    const fragment = document.createDocumentFragment();
+    cards.forEach((card, i) => { catalogCards.set(index + i, card); fragment.append(card); newCards.push(card); });
+    catalog.insertBefore(fragment, catalogCards.get(next) || catalogBottomSpacer);
+    index = next;
+  }
+  catalogWindowStart = start;
+  catalogWindowEnd = end;
+  sizeCatalogSpacers(start, end);
+  syncProductCardsFromCart();
+  if (newCards.length) {
+    observeProductTitleFitting(titleFitObserver ? newCards : null);
+    newCards.forEach(card => catalogSizeObserver?.observe(card));
+  }
+  measureCatalogRows();
+  if (anchor?.isConnected && anchorTop !== undefined) {
+    const delta = anchor.getBoundingClientRect().top - anchorTop;
+    if (Math.abs(delta) > 2) window.scrollBy({top: delta, behavior:'auto'});
+  }
+  catalogAnimateInitial = false;
+}
+function windowForCatalogRow(row, before, after) {
+  const total = catalogRowCount();
+  const minimumRows = Math.ceil(CATALOG_INITIAL_COUNT / catalogColumns);
+  const start = Math.max(0, row - before);
+  const end = Math.min(total, Math.max(row + after + 1, start + minimumRows));
+  return [start, end];
+}
+// A price/stock refresh with unchanged order should not reload visible photos
+// or recreate controls for products whose data has not changed.
+function refreshMountedCatalogProducts(selection) {
+  if (!catalogTopSpacer?.isConnected || selection.length !== catalogRenderedProducts.length ||
+      !selection.every((p,i) => String(p.id) === String(catalogRenderedProducts[i].id))) return false;
+  const geometry = catalogGeometry();
+  if (geometry.columns !== catalogColumns || Math.abs(geometry.width - catalogLayoutWidth) > 2 || geometry.gap !== catalogRowGap) return false;
+  const old = catalogRenderedProducts;
+  catalogRenderedProducts = selection;
+  const added = [];
+  for (const [index, card] of catalogCards) {
+    if (getCatalogSignature([old[index]]) === getCatalogSignature([selection[index]])) continue;
+    const next = createCatalogCards(index, index + 1)[0];
+    // The existing purchase closure is bound to the old data, so only this card
+    // is replaced. Others keep their image and control nodes intact.
+    card.before(next);
+    releaseCatalogCard(card);
+    catalogCards.set(index, next);
+    added.push(next);
+  }
+  if (added.length) {
+    observeProductTitleFitting(titleFitObserver ? added : null);
+    added.forEach(card => catalogSizeObserver?.observe(card));
+  }
+  syncProductCardsFromCart();
+  measureCatalogRows();
+  return true;
+}
+function resetCatalogTiles(selection, viewport = null) {
+  for (const card of catalogCards.values()) releaseCatalogCard(card);
+  catalogCards.clear();
+  titleFitObserver?.disconnect();
+  titleFitObserver = null;
+  visibleTitleCards.clear();
+  catalogSizeObserver?.disconnect();
+  const keepMeasurements = viewport && selection.length === catalogRenderedProducts.length &&
+    selection.every((p,i) => String(p.id) === String(catalogRenderedProducts[i].id));
+  const oldColumns = catalogColumns, oldWidth = catalogLayoutWidth;
+  catalogRenderedProducts = selection;
+  catalogWindowStart = catalogWindowEnd = -1;
+  configureCatalogGeometry();
+  if (!keepMeasurements || oldColumns !== catalogColumns || Math.abs(oldWidth - catalogLayoutWidth) > 2) catalogRowHeights.clear();
+  catalogTopSpacer = makeCatalogSpacer(); catalogBottomSpacer = makeCatalogSpacer();
+  catalog.classList.add('catalog-smart-render');
+  catalog.replaceChildren(catalogTopSpacer, catalogBottomSpacer);
+  if (!selection.length) { catalogWindowStart = catalogWindowEnd = 0; return; }
+  const anchorIndex = viewport?.productId ? selection.findIndex(p => String(p.id) === viewport.productId) : -1;
+  const anchorRow = anchorIndex >= 0 ? Math.floor(anchorIndex / catalogColumns) : 0;
+  const screenRows = Math.max(2, Math.ceil(innerHeight / catalogEstimate));
+  catalogPriorityStart = anchorRow * catalogColumns;
+  catalogPriorityEnd = (anchorRow + screenRows + 1) * catalogColumns;
+  mountCatalogWindow(...windowForCatalogRow(anchorRow, screenRows * 2, screenRows * 3), false);
+}
+function appendCatalogBatchIfNear(force = false) {
+  if (!catalogReady || !catalogRenderedProducts.length || !catalogTopSpacer?.isConnected || !catalog.clientWidth || document.hidden) return;
+  // The product popup uses its original card as the source for purchase actions.
+  if (document.body.style.overflow === 'hidden' || isDialogVisible(popup)) return;
+  const geometry = catalogGeometry();
+  if (geometry.columns !== catalogColumns || Math.abs(geometry.width - catalogLayoutWidth) > 2 || geometry.gap !== catalogRowGap) {
+    const anchor = captureCatalogViewport();
+    resetCatalogTiles(catalogRenderedProducts, anchor);
+    restoreCatalogViewport(anchor);
+    return;
+  }
+  const y = window.scrollY, direction = y >= catalogLastScroll ? 1 : -1;
+  catalogLastScroll = y;
+  const contentTop = catalogContentTop();
+  const viewportTop = Math.max(0, -contentTop);
+  const viewportBottom = Math.max(0, innerHeight - contentTop);
+  const first = catalogRowAt(viewportTop), last = catalogRowAt(viewportBottom);
+  const startRow = Math.floor(catalogWindowStart / catalogColumns), endRow = Math.ceil(catalogWindowEnd / catalogColumns);
+  const totalRows = catalogRowCount();
+  const screenRows = Math.max(2, Math.ceil(innerHeight / catalogEstimate));
+  // Hysteresis: update only when nearing the edge of the buffered window.
+  if (!force && (startRow === 0 || first - startRow >= screenRows) && (endRow === totalRows || endRow - last > screenRows)) return;
+  let before = screenRows * (direction < 0 ? 3 : 2);
+  let after = screenRows * (direction > 0 ? 3 : 2);
+  let [start, end] = windowForCatalogRow(first, before, after + (last - first));
+  catalogPriorityStart = first * catalogColumns;
+  catalogPriorityEnd = (last + 1) * catalogColumns;
+  const focused = document.activeElement?.closest?.('.product');
+  if (focused && catalog.contains(focused)) {
+    const focusedIndex = Number(focused.dataset.smartIndex);
+    const focusedRow = Math.floor(focusedIndex / catalogColumns);
+    if (focusedRow < start || focusedRow >= end) document.activeElement?.blur();
+  }
+  mountCatalogWindow(start, end);
+}
+function scheduleCatalogWindow() {
+  if (catalogRenderFrame) return;
+  catalogRenderFrame = requestAnimationFrame(() => { catalogRenderFrame = 0; appendCatalogBatchIfNear(true); });
+}
+window.addEventListener('resize', scheduleCatalogWindow, {passive:true});
 
-function renderCatalogBatch(append, count = CATALOG_BATCH_SIZE) {
-  if (!append) catalogPhotoObserver?.disconnect();
-  const fragment = document.createDocumentFragment();
-  const start = catalogRenderedCount;
-  const displayedProducts = catalogRenderedProducts.slice(start, start + count);
+function createCatalogCards(start, end) {
+  const displayedProducts = catalogRenderedProducts.slice(start, end);
   const newCards = [];
 
   displayedProducts.forEach((product, offset) => {
@@ -2593,12 +2742,13 @@ function renderCatalogBatch(append, count = CATALOG_BATCH_SIZE) {
 
     card.className = "product";
 
-    if (productIndex < 8) {
+    if (catalogAnimateInitial && productIndex < 8) {
       card.classList.add("product-enter");
       card.style.setProperty("--enter-delay", productIndex * 35 + "ms");
     }
 
     card.dataset.productId = String(product.id);
+    card.dataset.smartIndex = String(productIndex);
     card.dataset.flowerCategory = product.category || "";
     card.dataset.flowerSubtype = product.subtype || "";
     card.setAttribute("role", "button");
@@ -2617,13 +2767,13 @@ function renderCatalogBatch(append, count = CATALOG_BATCH_SIZE) {
   <div class="product-image">
 
   <img
-    ${productIndex < 24 || !catalogPhotoObserver ? `src="${escapeHtml(product.image)}"` : ""}
+    src="${escapeHtml(product.image)}"
     data-photo-url="${escapeHtml(product.image)}"
     alt="${escapeHtml(product.title)}"
     width="104"
     height="116"
-    loading="${productIndex < 24 ? "eager" : "lazy"}"
-    fetchpriority="${productIndex < 4 ? "high" : "auto"}"
+    loading="eager"
+    fetchpriority="${productIndex >= catalogPriorityStart && productIndex < catalogPriorityEnd ? "high" : "low"}"
     decoding="async"
   >
 
@@ -2837,11 +2987,14 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
         return;
       }
 
+      if (catalogPopupPending || isDialogVisible(popup)) return;
+      catalogPopupPending = true;
       press(card);
+      lockBody();
 
       setTimeout(() => {
         popup.style.display = "flex";
-        lockBody();
+        catalogPopupPending = false;
       }, 140);
 
       popupBox.classList.add("modal-open-soft");
@@ -2881,7 +3034,6 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
 
       img.addEventListener("load", showImage);
       img.addEventListener("error", showImageFallback);
-      catalogPhotoObserver?.observe(img);
       if (img.getAttribute("src") && img.complete) {
         if (img.naturalWidth > 0) {
           showImage();
@@ -2891,15 +3043,9 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
       }
     }
 
-    fragment.appendChild(card);
     newCards.push(card);
   });
-
-  catalogRenderedCount += displayedProducts.length;
-  if (append) catalog.appendChild(fragment);
-  else catalog.replaceChildren(fragment);
-  observeProductTitleFitting(append ? newCards : null);
-  syncProductCardsFromCart();
+  return newCards;
 }
 
 function restoreCatalogAfterChat() {
@@ -3821,7 +3967,10 @@ popup.addEventListener("click", (e) => {
     requestAnimationFrame(() => {
       setTimeout(() => {
         popup.style.display = "none";
+        window.FlowerUI?.closeProduct?.();
+        document.getElementById("popupImage")?.removeAttribute("src");
         unlockBody();
+        scheduleCatalogWindow();
 
         popupBox.classList.remove("modal-hide");
       }, 200);
@@ -5173,7 +5322,10 @@ document.getElementById("popupBack").onclick = () => window.FlowerUI.afterPanelP
 
   setTimeout(() => {
     popup.style.display = "none";
+    window.FlowerUI?.closeProduct?.();
+    document.getElementById("popupImage")?.removeAttribute("src");
     unlockBody();
+    scheduleCatalogWindow();
 
     popupBox.classList.remove("modal-hide");
   }, 200);
@@ -5219,6 +5371,7 @@ loadCatalogData()
       void refreshCatalogInBackground();
     }
 
+    const recoveredScroll = recoverSmartCatalogScroll();
     const [initialImages] = await Promise.all([
       waitForInitialProductImages(24, 8000),
       new Promise((resolve) => setTimeout(resolve, 200)),
@@ -5249,7 +5402,7 @@ loadCatalogData()
 
     // Один PNG: дыхание через CSS, перелёт через transform без смены src.
     if (!loadingScreen) return;
-    if (!loadingFlower || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+    if (recoveredScroll || !loadingFlower || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
       loadingScreen.remove();
       return;
     }
@@ -5296,7 +5449,7 @@ async function refreshCatalogInBackground({ minimumAge = 0 } = {}) {
 
   if (document.hidden || orderSending) return null;
   if (!catalogReady && !seasonClosed) return null;
-  if (window.FlowerPrototype?.isOnline && isDialogVisible(popup)) return null;
+  if (window.FlowerPrototype?.isOnline && (catalogPopupPending || isDialogVisible(popup))) return null;
   if (deferCatalogRefreshWhileChatOpen()) return null;
 
   const now = Date.now();
@@ -5307,7 +5460,7 @@ async function refreshCatalogInBackground({ minimumAge = 0 } = {}) {
 
   catalogRefreshPromise = (async () => {
     const data = await loadCatalogData({ forceNetwork: true });
-    if (window.FlowerPrototype?.isOnline && isDialogVisible(popup)) return null;
+    if (window.FlowerPrototype?.isOnline && (catalogPopupPending || isDialogVisible(popup))) return null;
     if (deferCatalogRefreshWhileChatOpen()) return null;
 
     if (isSeasonClosedResponse(data)) {
@@ -5411,7 +5564,10 @@ function applyProductSearch() {
   const visibleCount = selection.length;
   const sameSelection = selection.length === catalogRenderedProducts.length &&
     selection.every((product, index) => product === catalogRenderedProducts[index]);
-  if (!sameSelection) resetCatalogTiles(selection);
+  if (!sameSelection) {
+    try { sessionStorage.removeItem(SMART_SCROLL_KEY); } catch {}
+    resetCatalogTiles(selection);
+  }
 
   const hasActiveSelection = Boolean(normalizedSearch || window.FlowerUI?.hasSelection());
 
@@ -5456,6 +5612,37 @@ resetCatalogFilters.addEventListener("click", () => {
   applyProductSearch();
   searchInput.focus();
 });
+// Preserve a lightweight catalogue anchor in sessionStorage. No network or polling.
+const SMART_SCROLL_KEY = 'flowerSmartRenderScrollV1';
+let smartScrollWriteAt = 0;
+function saveSmartCatalogScroll(force = false) {
+  if (!catalogReady || !catalogTopSpacer?.isConnected || document.getElementById('loadingScreen') || document.body.style.overflow === 'hidden') return;
+  if (searchInput.value.trim() || window.FlowerUI?.hasSelection()) return;
+  if (!force && Date.now() - smartScrollWriteAt < 400) return;
+  smartScrollWriteAt = Date.now();
+  try {
+    const view = captureCatalogViewport();
+    if (view.productId) {
+      view.title = catalogRenderedProducts.find(p => String(p.id) === view.productId)?.title || '';
+      sessionStorage.setItem(SMART_SCROLL_KEY, JSON.stringify(view));
+    }
+    else if (window.scrollY < 100) sessionStorage.removeItem(SMART_SCROLL_KEY);
+  } catch { /* Optional recovery only. */ }
+}
+function recoverSmartCatalogScroll() {
+  try {
+    if (performance.getEntriesByType('navigation')[0]?.type !== 'reload' || new URL(location.href).searchParams.has('chat')) return;
+    const view = JSON.parse(sessionStorage.getItem(SMART_SCROLL_KEY) || 'null');
+    if (!view?.productId || !catalogRenderedProducts.some(p => String(p.id) === view.productId && (!view.title || p.title === view.title))) return false;
+    if (searchInput.value.trim() || window.FlowerUI?.hasSelection()) return;
+    resetCatalogTiles(catalogRenderedProducts, view);
+    restoreCatalogViewport(view);
+    return true;
+  } catch { /* Normal startup remains available. */ }
+  return false;
+}
+window.addEventListener('pagehide', () => saveSmartCatalogScroll(true));
+
 const backToTopBtn = document.getElementById("backToTopBtn");
 let backToTopFrame = 0;
 
@@ -5463,6 +5650,7 @@ function updateBackToTopVisibility() {
   backToTopFrame = 0;
   backToTopBtn?.classList.toggle("visible", window.scrollY > 700);
   appendCatalogBatchIfNear();
+  saveSmartCatalogScroll();
 }
 
 window.addEventListener('scroll', () => {

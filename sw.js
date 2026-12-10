@@ -100,7 +100,7 @@ self.addEventListener('message', event => {
     const urls = [...new Set(event.data.urls.slice(0, 5000).map(publicPhoto).filter(Boolean))];
     allowedByClient.set(client, new Set(urls));
     if (urls.length && event.data.warm === true) event.waitUntil(primePhotos(urls.slice(0, 24)));
-    else if (urls.length && event.data.warm === 'all') event.waitUntil(primePhotos(urls));
+    else if (urls.length && event.data.warm === 'all') event.waitUntil(primePhotos(urls.slice(0, 24))); // compatibility: never warm the whole catalogue
   } else if (event.data?.type === 'flower-photo-invalid') {
     const url = publicPhoto(event.data.url);
     if (allowedByClient.get(client)?.has(url)) {

@@ -11787,3 +11787,18 @@ body {
   #cartModal .cart-items { min-height: 64px; }
 }
 
+
+/* Botanical Smart Render — virtual rows are layout-only, never interactive. */
+.catalog.catalog-smart-render { overflow-anchor: none; }
+.catalog-smart-spacer { grid-column: 1 / -1; width: 100%; min-width: 0; pointer-events: none; }
+.catalog-smart-spacer[hidden] { display: none !important; }
+/* Avoid keeping a compositor animation layer alive on previously entered cards. */
+.catalog-smart-render .product.product-enter { animation-fill-mode: backwards; }
+/* No fade from blank when a cached photograph enters the viewport. */
+.catalog-smart-render .product-image img.loaded { transition: none; }
+/* If a fast fling outruns the network, keep the existing floral fallback
+   visible until the real photograph is ready; no blank white rectangle. */
+.catalog-smart-render .product-image:not(.image-ready)::after {
+  opacity: .48;
+  transform: scale(1);
+}

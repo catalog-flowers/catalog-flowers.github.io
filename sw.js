@@ -50,29 +50,47 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
   await self.clients.claim();
 })()));
 
+// Allow only configured thumbnail sizes for the exact published original URL.
+function photoAllowed(clientId, value) {
+  const allowed = allowedByClient.get(clientId);
+  if (!allowed) return false;
+  if (allowed.has(value)) return true;
+  try {
+    const url = new URL(value);
+    if (url.origin !== 'https://server-flower.duckdns.org' ||
+        !/^\/api\/files\/[^/]+\/[^/]+\/[^/]+$/.test(url.pathname) ||
+        !['400x0', '800x0'].includes(url.searchParams.get('thumb'))) return false;
+    url.searchParams.delete('thumb');
+    return allowed.has(url.href);
+  } catch { return false; }
+}
+
 async function cachePhoto(request, mayStore) {
   let cache;
   try {
     cache = await caches.open(CACHE);
     const hit = await cache.match(request);
-    if (hit) return hit;
+    if (hit) return { response: hit, stored: Promise.resolve() };
   } catch { /* Storage is optional; the normal network path still works. */ }
 
-  if (!mayStore || !cache) return fetch(request);
+  if (!mayStore || !cache) return { response: await fetch(request), stored: Promise.resolve() };
   const url = request.url;
   if (!pending.has(url)) {
     const task = (async () => {
       const response = await fetch(request, { credentials: 'omit' });
-      if (response.type === 'opaque' ||
-          (response.ok && response.headers.get('content-type')?.startsWith('image/'))) {
-        try { await cache.put(request, response.clone()); } catch { /* Cache quota. */ }
-      }
-      return response;
+      const stored = response.type === 'opaque' ||
+          (response.ok && response.headers.get('content-type')?.startsWith('image/'))
+        ? Promise.resolve().then(() => cache.put(request, response.clone())).catch(() => undefined)
+        : Promise.resolve();
+      return { response, stored };
     })();
     pending.set(url, task);
-    task.finally(() => pending.delete(url)).catch(() => undefined);
+    task.then(result => result.stored).finally(() => {
+      if (pending.get(url) === task) pending.delete(url);
+    }).catch(() => undefined);
   }
-  return (await pending.get(url)).clone();
+  const result = await pending.get(url);
+  return { response: result.response.clone(), stored: result.stored };
 }
 
 function primePhotos(urls) {
@@ -83,7 +101,7 @@ function primePhotos(urls) {
       const url = primeQueue.values().next().value;
       primeQueue.delete(url);
       priming.add(url);
-      try { await cachePhoto(new Request(url, { mode: 'no-cors', credentials: 'omit' }), true); }
+      try { const result = await cachePhoto(new Request(url, { mode: 'no-cors', credentials: 'omit' }), true); void result.response.body?.cancel().catch(() => undefined); await result.stored; }
       catch { /* Unavailable images keep their normal placeholder. */ }
       finally { priming.delete(url); }
     }
@@ -103,7 +121,7 @@ self.addEventListener('message', event => {
     else if (urls.length && event.data.warm === 'all') event.waitUntil(primePhotos(urls.slice(0, 24))); // compatibility: never warm the whole catalogue
   } else if (event.data?.type === 'flower-photo-invalid') {
     const url = publicPhoto(event.data.url);
-    if (allowedByClient.get(client)?.has(url)) {
+    if (photoAllowed(client, url)) {
       event.waitUntil(caches.open(CACHE).then(cache => cache.delete(url)).catch(() => undefined));
     }
   }
@@ -125,6 +143,9 @@ self.addEventListener('fetch', event => {
   }
   if (request.method !== 'GET' || request.destination !== 'image' ||
       request.mode !== 'no-cors' || !publicPhoto(request.url)) return;
-  event.respondWith(cachePhoto(request, allowedByClient.get(event.clientId)?.has(request.url))
+  const result = cachePhoto(request, photoAllowed(event.clientId, request.url));
+  event.respondWith(result.then(({response}) => response)
     .catch(() => new Response(null, { status: 504, statusText: 'Image unavailable' })));
+  // Hold worker alive for the write, but never block the image response on it.
+  event.waitUntil(result.then(({stored}) => stored).catch(() => undefined));
 });

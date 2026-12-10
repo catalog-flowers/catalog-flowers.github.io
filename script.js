@@ -353,10 +353,36 @@ window.FLOWER_CATALOG_ENDPOINT = "https://script.google.com/macros/s/AKfycbwoi-L
 })();
 ;
 
+/* Botanical Smart Photo 2.0 — presentation URLs only, source data unchanged. */
+function flowerPhotoUrl(value, size = '') {
+  const source = String(value || '');
+  try {
+    const url = new URL(source);
+    if (url.origin !== 'https://server-flower.duckdns.org' || url.username || url.password ||
+        !/^\/api\/files\/[^/]+\/[^/]+\/[^/]+$/.test(url.pathname) ||
+        url.searchParams.has('token') || url.searchParams.has('__vpn_test')) return source;
+    if (size === '400x0' || size === '800x0') url.searchParams.set('thumb', size);
+    else url.searchParams.delete('thumb');
+    return url.href;
+  } catch { return source; }
+}
+function flowerPhotoFallback(img, original, placeholder) {
+  const current = img.getAttribute('src');
+  if (!current || current === placeholder) return;
+  const full = flowerPhotoUrl(original);
+  if (full && current !== full) img.src = full;
+  else if (placeholder) img.src = placeholder;
+}
+
 /* ========== 06. flower-ui.js ========== */
 /* Only flower grouping, table import and tile-to-original-popup controls. */
 (() => {
   let category = '', subtype = '', currentProducts = [], activeCard = null, purchaseObserver = null;
+  let popupPhotoGeneration = 0, popupPhotoLoader = null;
+  function cancelPopupPhoto() {
+    popupPhotoGeneration++;
+    if (popupPhotoLoader) { popupPhotoLoader.onload = popupPhotoLoader.onerror = null; popupPhotoLoader.removeAttribute('src'); popupPhotoLoader = null; }
+  }
   const $ = id => document.getElementById(id);
   const model = window.FlowerCatalog;
   // Переносим одну и ту же кнопку, сохраняя её обработчик и счётчик.
@@ -512,16 +538,46 @@ window.FLOWER_CATALOG_ENDPOINT = "https://script.google.com/macros/s/AKfycbwoi-L
       $('popupTitle').replaceChildren(document.createTextNode(mainTitle + ' '), replacement.cloneNode(true));
     }
     const image = $('popupImage');
+    cancelPopupPhoto();
+    const generation = popupPhotoGeneration;
     image.alt = product.title;
-    if (window.FlowerPrototype?.isOnline) {
-      const placeholder = window.FlowerPrototype.photoPlaceholder;
-      const usePlaceholder = () => {
-        if (image.getAttribute('src') !== placeholder) image.src = placeholder;
+    const original = flowerPhotoUrl(product.image);
+    const medium = flowerPhotoUrl(original, '800x0');
+    const thumb = flowerPhotoUrl(original, '400x0');
+    const placeholder = window.FlowerPrototype?.photoPlaceholder;
+    const tile = card.querySelector('.product-image img');
+    const preview = tile?.complete && tile.naturalWidth > 0 && tile.getAttribute('src') !== placeholder
+      ? tile.getAttribute('src') : '';
+    image.onerror = () => flowerPhotoFallback(image, original, placeholder);
+    image.src = preview || medium || placeholder;
+    if (preview && medium !== preview) {
+      const loader = popupPhotoLoader = new Image();
+      loader.decoding = 'async';
+      loader.fetchPriority = 'high';
+      loader.onload = async () => {
+        if (typeof loader.decode === 'function') await loader.decode().catch(() => undefined);
+        if (generation !== popupPhotoGeneration) return;
+        image.src = medium;
+        popupPhotoLoader = null;
       };
-      image.onerror = usePlaceholder;
-      if (card.querySelector('.product-image img')?.getAttribute('src') === placeholder ||
-          (image.complete && !image.naturalWidth)) usePlaceholder();
-    } else image.onerror = null;
+      loader.onerror = () => { if (generation === popupPhotoGeneration) popupPhotoLoader = null; };
+      loader.src = medium;
+    }
+    const canOpenOriginal = original !== thumb && /^https:\/\//.test(original);
+    image.tabIndex = canOpenOriginal ? 0 : -1;
+    image.classList.toggle('flower-photo-original-link', canOpenOriginal);
+    if (canOpenOriginal) {
+      image.setAttribute('role', 'button');
+      image.setAttribute('aria-label', product.title + ' — открыть оригинал фотографии');
+      image.title = 'Открыть оригинал фотографии';
+      image.onclick = () => window.open(original, '_blank', 'noopener,noreferrer');
+      image.onkeydown = event => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); image.onclick(); }
+      };
+    } else {
+      image.removeAttribute('role'); image.removeAttribute('aria-label'); image.removeAttribute('title');
+      image.onclick = image.onkeydown = null;
+    }
     syncPurchase();
     purchaseObserver = new MutationObserver(syncPurchase);
     purchaseObserver.observe(card.querySelector('.product-right'), { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['disabled', 'aria-label', 'class'] });
@@ -579,7 +635,7 @@ window.FLOWER_CATALOG_ENDPOINT = "https://script.google.com/macros/s/AKfycbwoi-L
     }
   });
   window.FlowerUI = { renderCategories, formatTileTitle, openProduct, openData, afterPanelPress,
-    closeProduct: () => { purchaseObserver?.disconnect(); purchaseObserver = null; activeCard = null; },
+    closeProduct: () => { cancelPopupPhoto(); purchaseObserver?.disconnect(); purchaseObserver = null; activeCard = null; },
     matches: card => (!category || card.dataset.flowerCategory === category) && (!subtype || card.dataset.flowerSubtype === subtype),
     matchesProduct: product => (!category || product.category === category) && (!subtype || product.subtype === subtype),
     hasSelection: () => Boolean(category || subtype),
@@ -858,7 +914,7 @@ window.FLOWER_CATALOG_ENDPOINT = "https://script.google.com/macros/s/AKfycbwoi-L
 
   function invalidatePhoto(value) {
     const url = publicPhoto(value);
-    if (urls.includes(url)) {
+    if (urls.includes(publicPhoto(flowerPhotoUrl(url)))) {
       try { serviceWorker.controller?.postMessage({ type: 'flower-photo-invalid', url }); }
       catch { /* The browser may have already replaced the worker. */ }
     }
@@ -866,7 +922,7 @@ window.FLOWER_CATALOG_ENDPOINT = "https://script.google.com/macros/s/AKfycbwoi-L
 
   window.FlowerPhotoCache = {
     updateProducts(products) {
-      const next = [...new Set(products.map(product => publicPhoto(product.image)).filter(Boolean))];
+      const next = [...new Set(products.map(product => publicPhoto(flowerPhotoUrl(product.image))).filter(Boolean))];
       if (next.length === urls.length && next.every((url, index) => url === urls[index])) return;
       urls = next;
       publish(false);
@@ -2355,15 +2411,13 @@ function testProductImageHost(productList, timeoutMs = 5000) {
   });
 }
 
-function waitForInitialProductImages(limit = 24, timeoutMs = 8000) {
+function waitForInitialProductImages(limit = 8, timeoutMs = 2500) {
   const allImages = Array.from(
     document.querySelectorAll(".product-image img"),
   );
   const images = allImages.filter((image, index) => {
-    if (index < limit) return true;
-
     const rect = image.getBoundingClientRect();
-    return rect.bottom >= -window.innerHeight && rect.top <= window.innerHeight * 2;
+    return index < limit && rect.bottom >= 0 && rect.top <= window.innerHeight;
   });
 
   if (!images.length) {
@@ -2413,24 +2467,9 @@ function waitForInitialProductImages(limit = 24, timeoutMs = 8000) {
     }, timeoutMs);
   });
 
-  const initial = Promise.race([completed, timedOut]);
-  if (!window.FlowerPrototype?.isOnline) return initial;
-  return initial.then(async (result) => {
-    if (!result.timedOut && result.failed === 0) return result;
-    const placeholder = window.FlowerPrototype.photoPlaceholder;
-    const missing = images.filter(image => !image.complete || !image.naturalWidth);
-    for (const image of missing) {
-      if (image.getAttribute("src") !== placeholder) image.src = placeholder;
-    }
-    // The catalogue data is valid even if an external image host is unavailable.
-    // Wait for the actual local replacement before the existing mascot flight.
-    await Promise.race([
-      Promise.all(missing.map(waitForImage)),
-      new Promise(resolve => setTimeout(resolve, 1500)),
-    ]);
-    const loaded = images.filter(image => image.complete && image.naturalWidth > 0).length;
-    return {total: images.length, loaded, failed: images.length - loaded, timedOut: loaded < images.length};
-  });
+  // Slow photos continue loading after the catalogue is displayed. Never cancel
+  // a valid image request just because the opening animation has timed out.
+  return Promise.race([completed, timedOut]);
 }
 
 function showCatalogConnectionError(message) {
@@ -2767,13 +2806,13 @@ function createCatalogCards(start, end) {
   <div class="product-image">
 
   <img
-    src="${escapeHtml(product.image)}"
-    data-photo-url="${escapeHtml(product.image)}"
+    src="${escapeHtml(flowerPhotoUrl(product.image, '400x0'))}"
+    data-photo-url="${escapeHtml(flowerPhotoUrl(product.image, '400x0'))}"
     alt="${escapeHtml(product.title)}"
     width="104"
     height="116"
     loading="eager"
-    fetchpriority="${productIndex >= catalogPriorityStart && productIndex < catalogPriorityEnd ? "high" : "low"}"
+    fetchpriority="${productIndex >= catalogPriorityStart && productIndex < catalogPriorityEnd ? "high" : "auto"}"
     decoding="async"
   >
 
@@ -3003,7 +3042,6 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
         popupBox.classList.remove("modal-open-soft");
       }, 300);
 
-      document.getElementById("popupImage").src = product.image;
 
       document.getElementById("popupTitle").textContent = product.title;
 
@@ -3027,9 +3065,7 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
         imageBox.classList.remove("image-ready");
         imageBox.classList.add("image-failed");
         const placeholder = window.FlowerPrototype?.isOnline && window.FlowerPrototype.photoPlaceholder;
-        if (placeholder && img.getAttribute("src") !== placeholder) {
-          img.src = placeholder;
-        }
+        flowerPhotoFallback(img, product.image, placeholder);
       };
 
       img.addEventListener("load", showImage);
@@ -3145,7 +3181,7 @@ function renderCart() {
     div.innerHTML = `
 
       <div class="cart-item-main">
-        <img class="cart-item-image" src="${escapeHtml(item.image)}" alt="" width="44" height="44" loading="lazy" decoding="async">
+        <img class="cart-item-image" src="${escapeHtml(flowerPhotoUrl(item.image, '400x0'))}" alt="" width="44" height="44" loading="lazy" decoding="async">
         <div class="cart-item-title">${escapeHtml(item.title)}</div>
       </div>
 
@@ -3171,9 +3207,9 @@ function renderCart() {
     const placeholder = window.FlowerPrototype?.photoPlaceholder;
     if (image && placeholder) {
       const usePlaceholder = () => {
-        if (image.getAttribute("src") !== placeholder) image.src = placeholder;
+        flowerPhotoFallback(image, item.image, placeholder);
       };
-      image.addEventListener("error", usePlaceholder, { once: true });
+      image.addEventListener("error", usePlaceholder);
       if (image.complete && !image.naturalWidth) usePlaceholder();
     }
 
@@ -5373,7 +5409,7 @@ loadCatalogData()
 
     const recoveredScroll = recoverSmartCatalogScroll();
     const [initialImages] = await Promise.all([
-      waitForInitialProductImages(24, 8000),
+      waitForInitialProductImages(8, 2500),
       new Promise((resolve) => setTimeout(resolve, 200)),
     ]);
 
@@ -5381,11 +5417,11 @@ loadCatalogData()
       return;
     }
 
-    if (
+    if (!window.FlowerPrototype?.isOnline && (
       initialImages.timedOut ||
       initialImages.failed > 0 ||
       initialImages.loaded < initialImages.total
-    ) {
+    )) {
       showCatalogConnectionError(
         "Проверьте интернет или выключите VPN.",
       );

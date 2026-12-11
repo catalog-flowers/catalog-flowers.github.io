@@ -842,6 +842,10 @@ function flowerPhotoFallback(img, original, placeholder) {
       next.lastMessageId=typeof summary.lastMessageId==='string'?summary.lastMessageId:'';
       next.lastIncomingAt=typeof summary.lastIncomingAt==='string'?summary.lastIncomingAt:next.lastAt;
       next.lastIncomingMessageId=typeof summary.lastIncomingMessageId==='string'?summary.lastIncomingMessageId:'';
+      if(Number.isFinite(summary.attachmentRemainingBytes)&&summary.attachmentRemainingBytes>=0)
+        next.attachmentRemainingBytes=summary.attachmentRemainingBytes;
+      if(Number.isFinite(summary.attachmentBytes)&&summary.attachmentBytes>=0)
+        next.attachmentBytes=summary.attachmentBytes;
     }
     const result = [...orders];
     if (index >= 0) result[index] = next;
@@ -5339,13 +5343,13 @@ function renderSavedOrdersList() {
   list.appendChild(total);
 }
 
-function openSavedOrders() {
+function openSavedOrders(options={}) {
   renderSavedOrdersList();
   const modal = document.getElementById("savedOrdersModal");
   modal.style.display = "flex";
   modal.setAttribute("aria-hidden", "false");
   lockBody();
-  if (typeof window.refreshChatSummaries_ === "function") {
+  if (options.skipRefresh!==true && !window.flowerChatSummariesFresh_?.() && typeof window.refreshChatSummaries_ === "function") {
     void window.refreshChatSummaries_();
   }
 }
@@ -6549,12 +6553,12 @@ document.addEventListener("click", (e) => {
   const attachmentLoads=new Map();
   let attachmentNetwork=Promise.resolve(),attachmentViewerGeneration=0;
   const historyRequests = new Map();
-  let warmingHistory = false;
+  const ATTACHMENT_FILE_MAX = 1048576; // hard per-file limit, not a chat send gate
   const historyCacheKey = orderId => 'flowerOnlineChatHistoryV1:'+api.seasonId+':'+orderId;
   let summaryRequest = null, session = null, shareId = '', listSignature = '', detailSignature = '';
   let summaryFallbackFailures=0,summaryFallbackAfter=0;
   let chatPollTimer = null;
-  const realtimeWatches=new Map(), realtimeDirty=new Set(), realtimePayments=new Map();
+  const realtimeWatches=new Map(), realtimeDirty=new Set(), summaryDirty=new Set(), realtimePayments=new Map();
   // Message, preview and unread share the same order-scoped realtime facts.
   // Keep the read boundary separate from the Sheets order revision.
   const realtimeChats=new Map();
@@ -6652,6 +6656,10 @@ document.addEventListener("click", (e) => {
     if(!owner||owner.syncState==='unavailable'||!owner.chatActive||watch?.access.chatToken!==owner.chatToken||
        !message||Date.parse(message.createdAt)<Date.parse(owner.createdAt)-5000)return false;
     rememberMessage(owner,message);
+    const priorCache=readCachedChat(watch.access);
+    if(priorCache?.active){
+      saveConfirmedHistory(watch.access,{summary:{isActive:true},messages:[message]});
+    }
     if(!current||current.access.orderId!==id||!current.active||
        (!current.historyVerified&&!(watch?.role==='chat'&&watch.ready))||
        current.warning||owner?.chatToken!==current.access.chatToken||owner.syncState==='unavailable')return true;
@@ -6671,17 +6679,41 @@ document.addEventListener("click", (e) => {
       if(readPendingChat(id))queueChatDrain(current,0);
       void maybeShowChatPush(current);
     }
-    if(current.historyVerified)saveConfirmedHistory(current.access,{summary:{isActive:true},messages:rows});
-    if(message.sender!=='client'&&!message.readByClient&&(!previous||event.action==='update')){
+    if(current.historyVerified&&!priorCache?.active)saveConfirmedHistory(current.access,{summary:{isActive:true},messages:rows});
+    refreshAttachmentHint(current);configureComposer(current);
+    if(message.sender!=='client'&&!message.readByClient&&!previous){
       current.unread=Math.max(1,Number(current.unread)||0);
       if(current.historyVerified)void markChatRead(current);
     }
     return true;
   }
+  function scheduleRealtimeFlush(){
+    if(document.hidden||realtimeTimer!==null)return;
+    realtimeTimer=setTimeout(flushRealtime,180);
+  }
   function realtimeSignal(id){
     realtimeDirty.add(id);
-    if(realtimeTimer!==null)return;
-    realtimeTimer=setTimeout(flushRealtime,180);
+    const watch=realtimeWatches.get(id);
+    if(watch)watch.synced=false;
+    scheduleRealtimeFlush();
+  }
+  function summarySignal(id){
+    summaryDirty.add(id);
+    scheduleRealtimeFlush();
+  }
+  function sameRealtimeOrder(id,event){
+    const owner=getOrder(id),record=event?.record,p=record?.snapshot;
+    if(!owner||owner.syncState!=='confirmed'||!window.FlowerPocketBase?.readOrderFacts(event,id)||
+       p?.orderId!==id||p.seasonId!==api.seasonId||p.createdAt!==owner.createdAt||
+       typeof record.chat_active!=='boolean'||record.chat_active!==Boolean(owner.chatActive))return false;
+    // PocketBase may update its order record when merely relaying a message.
+    // Do not request Sheets again unless actual order facts changed.
+    const itemKey=items=>Array.isArray(items)?JSON.stringify(items.map(x=>[String(x.id),x.title,x.price,x.qty])
+      .sort((a,b)=>a[0].localeCompare(b[0]))):null;
+    return p.name===owner.name&&api.receivingCity(p.pickup)===owner.pickup&&String(p.orderLabel||'')===String(owner.orderLabel||'')&&
+      p.total===owner.total&&p.prepayment===owner.prepayment&&p.debt===owner.debt&&p.itemCount===owner.totalItems&&
+      p.status===owner.status&&p.statusLabel===owner.statusLabel&&p.issued===owner.issued&&
+      itemKey(p.items)!==null&&itemKey(p.items)===itemKey(owner.items);
   }
   function textEvent(message){
     return {action:'create',record:{message_key:message.messageId,sender:message.sender,kind:'text',
@@ -6691,8 +6723,8 @@ document.addEventListener("click", (e) => {
     if(session!==current||!current.active||current.warning)return;
     const id=current.access.orderId,watch=realtimeWatches.get(id);
     if(!watch?.ready||watch.role!=='chat'||watch.access.chatToken!==current.access.chatToken||
-       !watch.stop.pendingTexts||current.pendingRealtimeWatch===watch)return;
-    current.pendingRealtimeWatch=watch;
+       !watch.stop.pendingTexts||watch.pendingTextsPulled)return;
+    watch.pendingTextsPulled=true;
     void watch.stop.pendingTexts(id).then(rows=>{
       if(session!==current||realtimeWatches.get(id)!==watch)return;
       for(const row of rows)applyRealtimeMessage(id,textEvent(row));
@@ -6708,12 +6740,15 @@ document.addEventListener("click", (e) => {
         void loadChat(current);
       }
     }
-    const other=[...realtimeDirty].filter(id=>id!==current?.access.orderId||current.warning);
-    if(other.length&&!summaryRequest){
-      other.forEach(id=>realtimeDirty.delete(id));
-      void refreshSummaries(new Set(other));
+    const other=[...new Set([...summaryDirty,...[...realtimeDirty].filter(id=>id!==current?.access.orderId||current.warning)])];
+    // An active history response already contains the order summary; avoid a
+    // parallel summary call when the same chat is being reconciled.
+    const requested=other.filter(id=>id!==current?.access.orderId||(!current.loading&&!current.busy));
+    if(requested.length&&!summaryRequest){
+      requested.forEach(id=>{summaryDirty.delete(id);realtimeDirty.delete(id);});
+      void refreshSummaries(new Set(requested));
     }
-    if(realtimeDirty.size&&realtimeTimer===null)realtimeTimer=setTimeout(flushRealtime,500);
+    if((realtimeDirty.size||summaryDirty.size)&&realtimeTimer===null)realtimeTimer=setTimeout(flushRealtime,500);
   }
   function syncRealtimeWatches(){
     const transport=window.FlowerPocketBase;
@@ -6734,7 +6769,7 @@ document.addEventListener("click", (e) => {
     }
     for(const [id,entry] of wanted){
       if(realtimeWatches.has(id))continue;
-      const watch={...entry,ready:false,stop:()=>{}};
+      const watch={...entry,ready:false,synced:false,generation:0,pendingTextsPulled:false,stop:()=>{}};
       realtimeWatches.set(id,watch);
       watch.stop=transport.connect({
         role:entry.role,authorize:()=>api.post('realtime_session',{...entry.access,mode:entry.role},{timeoutMs:10000}),
@@ -6744,21 +6779,19 @@ document.addEventListener("click", (e) => {
             applyRealtimePayment(id,entry.access,event);
             const bundle=transport.readPaymentBundle?.(event,id);
             if(bundle&&entry.role==='chat')applyRealtimeMessage(id,bundle);
+            if(!sameRealtimeOrder(id,event))summarySignal(id);
+            return;
           }
           if(kind==='message'){
             const payment=transport.readPaymentOrderEvent?.(event,id);
             if(payment)applyRealtimePayment(id,entry.access,payment);
           }
-          if(kind==='message'&&applyRealtimeMessage(id,event)){
-            // Text arrives without a second history request. Attachments and
-            // structured cards still reconcile quota / order facts separately.
-            if(event.record?.payload?.type==='text')return;
-          }
+          if(kind==='message'&&applyRealtimeMessage(id,event))return;
           realtimeSignal(id);
         },
         onState:ready=>{
           if(realtimeWatches.get(id)!==watch)return;
-          watch.ready=ready;
+          watch.ready=ready;watch.synced=false;watch.summaryKnown=false;watch.generation++;watch.pendingTextsPulled=false;
           if(ready)realtimeSignal(id);
           if(session?.access.orderId===id){
             if(!ready)session.pendingRealtimeWatch=null;
@@ -6821,13 +6854,47 @@ document.addEventListener("click", (e) => {
       return cached;
     } catch { return null; }
   }
+  function historyCursor(cached) {
+    if(!cached?.active||typeof cached.cursor!=='string')return null;
+    return cached.cursor===''||cached.messages.some(row=>row.messageId===cached.cursor)?cached.cursor:null;
+  }
+  function historyPayload(access,cached=readCachedChat(access)) {
+    const base=historyCursor(cached);
+    return {base,body:base?{...access,afterMessageId:base}:access};
+  }
+  function healthyChatWatch(access) {
+    const watch=realtimeWatches.get(access.orderId);
+    return watch?.ready&&watch.role==='chat'&&watch.access.chatToken===access.chatToken?watch:null;
+  }
+  function chatCacheReady(access,cached) {
+    return Boolean(cached?.active&&healthyChatWatch(access)?.synced&&!realtimeDirty.has(access.orderId));
+  }
+  function refreshAttachmentHint(current) {
+    const owner=getOrder(current.access.orderId);
+    const rows=current.initialHistory||[];
+    const sizes=rows.filter(row=>row.attachment).map(row=>Number(row.attachment.sizeBytes));
+    const used=sizes.reduce((sum,size)=>sum+(Number.isFinite(size)&&size>0?size:0),0);
+    const cached=current.historyVerified||readCachedChat(current.access)?.active;
+    const observed=Number.isFinite(owner?.attachmentBytes)?owner.attachmentBytes:
+      Number.isFinite(owner?.attachmentRemainingBytes)?ATTACHMENT_FILE_MAX-owner.attachmentRemainingBytes:null;
+    current.usedBytes=observed===null&&!cached?null:Math.max(0,used,observed??0);
+  }
   function saveConfirmedHistory(access,result) {
     const owner=getOrder(access.orderId);
     if (!owner || owner.chatToken!==access.chatToken || owner.syncState==='unavailable') return;
     const active=result.summary.isActive===true;
     const rows=validatedChatRows(result.messages,access);
     const previous=active?readCachedChat(access):null;
-    const cached={...access,seasonId:api.seasonId,active,
+    // Never move the catch-up cursor on SSE alone: newer events may arrive
+    // before missing or not-yet-archived rows. Only an authoritative response
+    // can advance it. Ignore late responses whose base was already advanced.
+    let cursor=active?historyCursor(previous):null;
+    if(active&&['full','delta'].includes(result.messagesMode)){
+      const next=typeof result.historyCursor==='string'?result.historyCursor:null;
+      if(next!==null&&(cursor===null||cursor===result._historyBase||cursor===next||
+         (result._serverRows||result.messages).some(row=>row.messageId===cursor)))cursor=next;
+    }
+    const cached={...access,seasonId:api.seasonId,active,cursor,
       messages:active&&window.FlowerPocketBase
         ?window.FlowerPocketBase.mergeMessages(previous?.active?previous.messages:[],rows):rows};
     cachedChats.set(access.orderId,cached);
@@ -6841,7 +6908,8 @@ document.addEventListener("click", (e) => {
   function fetchChatHistory(access) {
     const key=access.orderId+':'+access.chatToken;
     if(historyRequests.has(key))return historyRequests.get(key);
-    const request=api.post('chat_history',access);
+    const {base,body}=historyPayload(access);
+    const request=api.post('chat_history',body).then(result=>({...result,_historyBase:base}));
     historyRequests.set(key,request);
     const release=()=>{if(historyRequests.get(key)===request)historyRequests.delete(key);};
     void request.then(release,release);
@@ -6859,8 +6927,8 @@ document.addEventListener("click", (e) => {
        !owner||owner.chatToken!==current.access.chatToken||owner.syncState==='unavailable')return;
     // A verified, healthy realtime chat needs no periodic history request.
     // Pending activation / failed reconciliation must still recover even if SSE is ready.
-    if(current.historyVerified&&realtimeWatches.get(current.access.orderId)?.ready&&
-       !current.receiptPending&&!current.pollFailures)return;
+    if(current.historyVerified&&healthyChatWatch(current.access)?.synced&&
+       !current.receiptPending&&!current.pollFailures&&!realtimeDirty.has(current.access.orderId))return;
     const delay=Math.min(60000,CHAT_FALLBACK_INTERVAL*2**Math.min(Math.max(0,current.pollFailures-1),2));
     chatPollTimer=setTimeout(()=>{
       chatPollTimer=null;
@@ -6872,23 +6940,6 @@ document.addEventListener("click", (e) => {
     if(!current||current.warning||document.hidden)return;
     current.lastActivityAt=Date.now();
     if(chatPollTimer===null)scheduleChatPolling(current);
-  }
-  async function warmExistingChats() {
-    if(warmingHistory||document.hidden)return;
-    warmingHistory=true;
-    try {
-      // Как в исходном каталоге, готовим только уже активные переписки.
-      // Последовательно, чтобы не создавать очередь запросов к таблице.
-      for (const order of savedOrders) {
-        const access=api.proof(order);
-        if(!access||order.syncState!=='confirmed'||order.chatActive!==true||readCachedChat(access)?.active)continue;
-        if(session?.access.orderId===order.orderId)continue;
-        try {
-          const result=belongs(await fetchChatHistory(access),access);
-          if(result.messagesMode==='full')saveConfirmedHistory(access,result);
-        } catch { /* Фоновое чтение не изменяет заказ и не активирует чат. */ }
-      }
-    } finally { warmingHistory=false; }
   }
   function updateChatHeader(order) {
     if (!order) return;
@@ -7028,13 +7079,18 @@ document.addEventListener("click", (e) => {
     if (summaryRequest || document.hidden || !savedOrders.length) return summaryRequest;
     const requested=savedOrders.filter(order=>api.proof(order)&&(!ids||ids.has(order.orderId)));
     if (!requested.length) return;
+    const watchesAtStart=new Map(requested.map(order=>{const watch=realtimeWatches.get(order.orderId);return [order.orderId,{watch,generation:watch?.generation}];}));
     summaryRequest=(async()=>{
       try {
         const result=await api.post('chat_summaries',{orders:api.proofs(requested)});
         summaryFallbackFailures=0;summaryFallbackAfter=0;
         replaceReconciledOrders(api.reconcileSummaries(savedOrders,requested,result));
-        void warmExistingChats();
+        for(const entry of result.summaries||[]){
+          const id=entry.order?.orderId,start=watchesAtStart.get(id),watch=start?.watch;
+          if(watch?.ready&&realtimeWatches.get(id)===watch&&watch.generation===start.generation&&!summaryDirty.has(id))watch.summaryKnown=true;
+        }
       } catch (error) {
+        for(const order of requested){const watch=realtimeWatches.get(order.orderId);if(watch)watch.summaryKnown=false;}
         summaryFallbackFailures++;summaryFallbackAfter=Date.now()+Math.min(120000,30000*2**Math.min(summaryFallbackFailures-1,2));
         if(api.isTemporaryReadFailure(error))return;
         // Недоступный сервер не подтверждает прежний статус. Другие и более
@@ -7049,6 +7105,10 @@ document.addEventListener("click", (e) => {
     try { await summaryRequest; } finally { summaryRequest=null; }
   }
   window.refreshChatSummaries_=refreshSummaries;
+  window.flowerChatSummariesFresh_=()=>savedOrders.every(order=>{
+    const watch=realtimeWatches.get(order.orderId);
+    return watch?.ready&&watch.summaryKnown&&!summaryDirty.has(order.orderId)&&!realtimeDirty.has(order.orderId);
+  });
   window.appendSavedOrderChatControls_=(card,order)=>{
     if (!api.proof(order)) return;
     order=summaryView(order);
@@ -7182,7 +7242,10 @@ document.addEventListener("click", (e) => {
       const result=belongs(await api.post('chat_recover',{orderId,phone,chatToken}),{orderId,chatToken});
       if (result.chatToken!==chatToken) throw new Error('Не подтверждён доступ к заказу.');
       replaceOnlineSavedOrders(api.mergeOrder(savedOrders,result.order,{chatToken,phone:'+'+phone,summary:result.summary}));
-      submit.disabled=false;closeRestore(false);openSavedOrders();
+      const serverRows=validatedChatRows(result.messages,{orderId,chatToken});
+      if(result.messagesMode==='full')saveConfirmedHistory({orderId,chatToken},{...result,_serverRows:serverRows,
+        historyCursor:typeof result.historyCursor==='string'?result.historyCursor:serverRows.at(-1)?.messageId||''});
+      submit.disabled=false;closeRestore(false);openSavedOrders({skipRefresh:true});
       showToast('Заказ восстановлен.');
     } catch (err) { error.textContent=errorText(err);error.hidden=false; }
     finally {submit.disabled=false;}
@@ -7235,16 +7298,17 @@ document.addEventListener("click", (e) => {
     send.disabled=!enabled||(current.preparingFile===true&&!input.value.trim())||Boolean(pending?.invalid);
     send.textContent='➤';
     send.setAttribute('aria-label','Отправить');
-    const attachments=current.attachments===true;
     attachButton.hidden=false;
-    fileInput.disabled=!enabled||!attachments||current.remaining<=0||readPendingChats(current.access.orderId).some(row=>row.attachment);
+    const pendingFile=readPendingChats(current.access.orderId).some(row=>row.attachment);
+    // One queued file at a time protects the existing localStorage outbox from overflow.
+    // Never disable because history/config/aggregate quota has not loaded.
+    fileInput.disabled=!enabled||pendingFile;
     attachButton.disabled=fileInput.disabled;
-    attachButton.title=!current.configKnown||!current.historyVerified?'Проверяем доступность вложений':
-      !attachments?'Вложения пока не подключены':current.remaining<=0?'Лимит вложений исчерпан':'Прикрепить файл';
+    attachButton.title=pendingFile?'Дождитесь отправки предыдущего вложения':'Прикрепить файл';
     const quota=$('orderChatQuota');
-    quota.textContent=current.historyVerified&&Number.isFinite(current.remaining)
-      ? 'Для вложений осталось '+Math.floor(current.remaining/1024)+' КБ' : '';
-    $('orderChatQuotaRow').hidden=!quota.textContent;
+    quota.textContent=Number.isFinite(current.usedBytes)
+      ? 'Вложения: '+Math.ceil(current.usedBytes/1024)+' КБ · до 1024 КБ на файл' : 'До 1024 КБ на файл';
+    $('orderChatQuotaRow').hidden=false;
   }
   function showChatError(message,retry) {
     const node=$('orderChatError');node.textContent=message||'';node.hidden=!message;
@@ -7254,12 +7318,13 @@ document.addEventListener("click", (e) => {
     closeChatPushPrompt();
     stopChatPolling();
     const receiptPending=session?.receiptPending;
+    const skipRefresh=window.flowerChatSummariesFresh_?.()===true;
     releaseAttachmentViews(session);
     session=null;show(chatModal,false);
     messagesEl.replaceChildren();input.value='';fileInput.value='';$('orderChatFilePreview').hidden=true;
     if (receiptPending && visible(sheetModal)) { lockBody();return; }
     unlockBody();restoreCatalogAfterChat();
-    if (toList) openSavedOrders();
+    if (toList) openSavedOrders({skipRefresh});
   }
   function scrollChatToEnd(current) {
     if(session!==current||!visible(chatModal))return;
@@ -7292,15 +7357,19 @@ document.addEventListener("click", (e) => {
     closeChatPushPrompt();
     stopChatPolling();
     releaseAttachmentViews(session);
-    const current={access,receiptPending,addonReceipt,busy:false,loading:false,active:order.chatActive===true,canCompose:!receiptPending,historyVerified:false,
-      pollFailures:0,historyEpoch:0,lastActivityAt:Date.now(),warning:false,attachments:false,file:null,
-      hasHistory:false,remaining:0,
+    const cached=readCachedChat(access);
+    const cacheReady=!receiptPending&&order.chatActive===true&&chatCacheReady(access,cached);
+    const verifiedCache=!receiptPending&&order.chatActive===true&&historyCursor(cached)!==null;
+    const watch=realtimeWatches.get(orderId);
+    const waitForRealtime=verifiedCache&&watch?.role==='chat'&&watch.access.chatToken===access.chatToken&&!watch.ready;
+    const current={access,receiptPending,addonReceipt,busy:false,loading:false,active:order.chatActive===true,canCompose:!receiptPending,historyVerified:cacheReady||verifiedCache,
+      pollFailures:0,historyEpoch:0,lastActivityAt:Date.now(),warning:false,file:null,
+      hasHistory:false,usedBytes:null,
       pushWelcomeNeedsFirstMessage:order.contactChannel==='max'&&!order.chatActive&&!receiptPending};
     session=current;input.value='';fileInput.value='';messagesEl.replaceChildren();
     $('orderChatFilePreview').hidden=true;$('orderChatMaxWarning').hidden=true;
     updateChatHeader(order);
     showChatError('');
-    const cached=readCachedChat(access);
     if ((!receiptPending||order.chatActive===true) && cached &&
         (cached.active&&order.chatActive!==false || !cached.active&&order.chatActive!==true)) {
       renderHistory(current,window.FlowerPocketBase&&order.chatActive
@@ -7317,14 +7386,25 @@ document.addEventListener("click", (e) => {
       current.unread=Number(summaryView(order).unread)||0;
       rememberRead(order);
     }
-    configureComposer(current);
+    refreshAttachmentHint(current);configureComposer(current);
     if (explicit&&!receiptPending&&order.contactChannel==='max'&&!order.chatActive) {
       current.warning=true;$('orderChatLoading').hidden=true;$('orderChatMaxWarning').hidden=false;
       configureComposer(current);
       return;
     }
     pullPendingRealtimeText(current);
-    void loadChat(current,receiptPending?'chat_activate':'chat_history');
+    if(cacheReady||waitForRealtime){
+      // Cached conversation is usable while SSE connects. Its ready event
+      // catches up once; if it does not connect, the existing fallback does.
+      scheduleChatPolling(current);
+      if(readPendingChat(orderId))queueChatDrain(current,0);
+      void markChatRead(current);void maybeShowChatPush(current);
+    }else{
+      // A new/empty cache or an actual connection gap needs reconciliation.
+      // Consume a queued signal here rather than making an identical second call.
+      realtimeDirty.delete(orderId);
+      void loadChat(current,receiptPending?'chat_activate':'chat_history');
+    }
   }
   // Возврат из карточки — только чтение; явный выбор вызывается из кнопки.
   window.openOrderChat_=orderId=>openChat(orderId,false);
@@ -7887,7 +7967,15 @@ document.addEventListener("click", (e) => {
       const read=assertSuccess(await api.post('chat_read',current.access));
       if(read.orderId!==current.access.orderId)throw new Error('Не подтверждено чтение.');
       current.unread=0;
-      void refreshSummaries(new Set([current.access.orderId]));
+      const latest=getOrder(current.access.orderId),through=time(read.clientReadAt);
+      if(latest?.chatToken===current.access.chatToken&&through){
+        const state=chatFacts(latest);
+        state.readAt=Math.max(state.readAt,through);
+        const newer=[...state.rows.values()].some(row=>row.sender!=='client'&&time(row.createdAt)>through&&!row.readByClient);
+        if(!newer&&time(latest.lastIncomingAt??latest.lastAt)<=through){
+          try{replaceOnlineSavedOrders(savedOrders.map(order=>order===latest?{...order,unread:0,unreadTechnical:false}:order));}catch{}
+        }else current.unread=1;
+      }else if(!through)void refreshSummaries(new Set([current.access.orderId])); // old server compatibility
     } catch { /* Не помечаем непрочитанное без ответа сервера. */ }
     finally { current.markingRead=false; }
   }
@@ -7895,11 +7983,24 @@ document.addEventListener("click", (e) => {
     belongs(result,current.access);
     if(current.receiptPending&&current.addonReceipt&&
        (result.addonDelivered!==true||result.addonRequestId!==current.addonReceipt.requestId))return;
-    if (result.messagesMode!=='full') throw new Error('Не получена полная история.');
+    if(!['full','delta'].includes(result.messagesMode))throw new Error('Не получена история.');
     if (session!==current) return;
     const owner=getOrder(current.access.orderId);
     if (!owner||owner.chatToken!==current.access.chatToken||owner.syncState==='unavailable')return;
-    validatedChatRows(result.messages,current.access);
+    const serverRows=validatedChatRows(result.messages,current.access);
+    if(result.messagesMode==='delta'){
+      const cached=readCachedChat(current.access);
+      if(!cached?.active||!result._historyBase||!cached.messages.some(row=>row.messageId===result._historyBase))
+        throw Object.assign(new Error('Не удалось объединить историю.'),{code:'NETWORK_ERROR'});
+    }
+    // Older servers omit historyCursor. Derive it only from the authoritative
+    // response, never from merged realtime messages.
+    result={...result,_serverRows:serverRows,historyCursor:typeof result.historyCursor==='string'
+      ?result.historyCursor:serverRows.at(-1)?.messageId||result._historyBase||''};
+    if(result.message){
+      const sent=validatedChatRows([result.message],current.access);
+      result.messages=window.FlowerPocketBase.mergeMessages(serverRows,sent);
+    }
     if(result.summary.isActive===true&&window.FlowerPocketBase){
       const cached=readCachedChat(current.access),state=chatFacts(owner);
       // A history request started before the SSE event must not erase the
@@ -7908,21 +8009,19 @@ document.addEventListener("click", (e) => {
         window.FlowerPocketBase.mergeMessages(cached?.active?cached.messages:[],result.messages),[...state.rows.values()])};
     }else if(result.summary.isActive!==true)realtimeChats.delete(current.access.orderId);
     updateOrder(current.access,result);
+    const confirmedWatch=healthyChatWatch(current.access);
+    if(confirmedWatch&&!summaryDirty.has(current.access.orderId))confirmedWatch.summaryKnown=true;
     if(session!==current)return;
     current.active=result.summary.isActive===true;
     current.historyVerified=true;
     current.pollFailures=0;
     current.canCompose=current.active||!current.receiptPending;
-    current.unread=Math.max(Number(result.summary.unread)||0,
-      (result.messages||[]).some(row=>row.sender!=='client'&&!row.readByClient)?1:0);
+    // Old cached read flags are not a reason to mark the whole chat again.
+    current.unread=Math.max(Number(result.summary.unread)||0,Number(summaryView(getOrder(current.access.orderId)).unread)||0);
     if(current.active&&!current.initialWaiting&&!document.hidden)rememberRead(getOrder(current.access.orderId));
-    current.remaining=Number(result.summary.attachmentRemainingBytes)||0;
-    if(typeof result.attachmentsEnabled==='boolean'){
-      current.attachments=result.attachmentsEnabled;
-      current.configKnown=true;
-    }
     renderHistory(current,result.messages);
     saveConfirmedHistory(current.access,result);
+    refreshAttachmentHint(current);
     pullPendingRealtimeText(current);
     const order=getOrder(current.access.orderId);
     updateChatHeader(order);
@@ -7944,16 +8043,6 @@ document.addEventListener("click", (e) => {
       await markChatRead(current);
     }
   }
-  function loadChatCapabilities(current) {
-    if(current.configKnown||current.configPending||current.configRetryAt>Date.now())return;
-    current.configPending=true;
-    void api.getConfig().then(config=>{
-      if(session!==current||current.configKnown)return;
-      current.attachments=config.attachmentsEnabled===true;
-      current.configKnown=true;configureComposer(current);
-    }).catch(()=>{current.configRetryAt=Date.now()+60000;})
-      .finally(()=>{current.configPending=false;});
-  }
   async function loadChat(current,action=current.receiptPending?'chat_activate':'chat_history') {
     if (session!==current||current.loading||current.busy||current.warning||document.hidden) return;
     const owner=getOrder(current.access.orderId);
@@ -7961,15 +8050,17 @@ document.addEventListener("click", (e) => {
     stopChatPolling();
     current.loading=true;
     const epoch=current.historyEpoch;
+    const syncWatch=healthyChatWatch(current.access),syncGeneration=syncWatch?.generation;
     if (!current.hasHistory) $('orderChatLoading').hidden=false;
     configureComposer(current);
     const before=getOrder(current.access.orderId);
     if(action==='chat_activate'&&current.receiptPending&&before&&!current.addonReceipt)showInitialPreview(current,before);
     try {
-      loadChatCapabilities(current);
+      const {base,body}=historyPayload(current.access);
       const payload=action==='chat_activate'&&current.receiptPending&&current.addonReceipt
-        ? {...current.access,addonReceipt:current.addonReceipt} : current.access;
-      const result=action==='chat_history'?await fetchChatHistory(current.access):await api.post(action,payload);
+        ? {...body,addonReceipt:current.addonReceipt} : body;
+      const result=action==='chat_history'?await fetchChatHistory(current.access):
+        {...await api.post(action,payload),_historyBase:base};
       if(session!==current||current.historyEpoch!==epoch)return;
       if(current.receiptPending&&current.addonReceipt){
         assertSuccess(result);
@@ -7979,6 +8070,9 @@ document.addEventListener("click", (e) => {
         }
       }
       await acceptHistory(current,result);
+      if(session===current&&current.historyEpoch===epoch&&current.historyVerified&&
+         syncWatch&&healthyChatWatch(current.access)===syncWatch&&syncWatch.generation===syncGeneration&&
+         !realtimeDirty.has(current.access.orderId))syncWatch.synced=true;
     } catch (error) {
       if (session===current&&current.historyEpoch===epoch) {
         if(error?.code==='ORDER_NOT_FOUND') {
@@ -7992,7 +8086,7 @@ document.addEventListener("click", (e) => {
           return;
         }
         const prior=getOrder(current.access.orderId);
-        const temporary=api.isTemporaryReadFailure(error);
+        const temporary=api.isTemporaryReadFailure(error)||error?.code==='FLOWER_ORDER_API';
         if(current.receiptPending&&action==='chat_activate'&&temporary&&
            prior?.chatToken===current.access.chatToken&&prior.syncState!=='unavailable'){
           // The user already chose the internal chat explicitly. Keep the
@@ -8037,16 +8131,16 @@ document.addEventListener("click", (e) => {
   fileInput.addEventListener('change',async()=>{
     const current=session,file=fileInput.files?.[0];
     if (!current || !file) return;
-    if (!current.attachments || !allowedFiles.has(file.type)||!file.size||current.remaining<=0||
-        (file.type==='application/pdf'&&file.size>Math.min(current.remaining,1048576))) {
-      clearFile(current);configureComposer(current);showChatError('Выберите JPEG, PNG, WebP или PDF в пределах доступного объёма.');return;
+    if (!current.canCompose||current.warning||current.receiptPending||!allowedFiles.has(file.type)||!file.size||
+        (file.type==='application/pdf'&&file.size>ATTACHMENT_FILE_MAX)) {
+      clearFile(current);configureComposer(current);showChatError('Выберите JPEG, PNG, WebP или PDF. Максимум 1 МБ на файл.');return;
     }
     const generation=(current.fileGeneration||0)+1;
     current.fileGeneration=generation;current.file=null;current.preparingFile=true;
     $('orderChatFileName').textContent=file.name;$('orderChatFilePreview').hidden=false;
     showChatError('');configureComposer(current);
     try {
-      const prepared=await encodeFile(file,current.remaining);
+      const prepared=await encodeFile(file);
       if(session===current&&current.fileGeneration===generation)current.file=prepared;
     } catch (error) {
       if(session===current&&current.fileGeneration===generation){clearFile(current);showChatError(errorText(error));}
@@ -8058,8 +8152,8 @@ document.addEventListener("click", (e) => {
     }
   });
   $('removeOrderChatFile').addEventListener('click',()=>{if(session){clearFile(session);configureComposer(session);}});
-  async function encodeFile(file,remaining=1048576) {
-    const limit=Math.min(1048576,Math.max(0,Number(remaining)||0));
+  async function encodeFile(file) {
+    const limit=ATTACHMENT_FILE_MAX;
     let blob=file,name=file.name;
     if(file.type!=='application/pdf'&&file.size>limit){
       let decoded,close=()=>{};
@@ -8084,7 +8178,7 @@ document.addEventListener("click", (e) => {
         name=(file.name||'Изображение').replace(/\.[^.]+$/,'')+'.webp';
       }finally{close();}
     }
-    if(!blob||blob.size>limit)throw Error('Файл превышает оставшийся лимит вложений.');
+    if(!blob||blob.size>limit)throw Error('Размер файла превышает 1 МБ.');
     const bytes=new Uint8Array(await blob.arrayBuffer());
     let binary='';
     for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
@@ -8134,7 +8228,7 @@ document.addEventListener("click", (e) => {
           // without making the composer or next message wait for Google.
           const owner=getOrder(id);
           if(owner?.chatToken===current.access.chatToken&&owner.syncState!=='unavailable')
-            void api.post('chat_send',{...pending,...current.access}).catch(()=>{});
+            void api.post('chat_send',{...pending,...current.access,historyResponse:'receipt'}).catch(()=>{});
           if(current.sendAttempt!==attempt)return;
           removePendingChat(id,pending.clientMessageId);
           current.retryDelay=0;current.pushWelcomeAfterSend=true;
@@ -8146,7 +8240,8 @@ document.addEventListener("click", (e) => {
           return;
         }
       }
-      const result=belongs(await api.post('chat_send',{...pending,...current.access}),current.access);
+      const {base,body}=historyPayload(current.access);
+      const result=belongs({...await api.post('chat_send',{...pending,...body}),_historyBase:base},current.access);
       if(current.sendAttempt!==attempt)return;
       if (result.message?.orderId!==current.access.orderId||result.message.clientMessageId!==pending.clientMessageId)
         throw new Error('Не получено подтверждение отправки.');
@@ -8158,14 +8253,35 @@ document.addEventListener("click", (e) => {
         await acceptHistory(current,result);
       } else {
         updateOrder(current.access,result);
+        const serverRows=validatedChatRows(result.messages,current.access);
+        saveConfirmedHistory(current.access,{...result,_serverRows:serverRows,
+          historyCursor:typeof result.historyCursor==='string'?result.historyCursor:serverRows.at(-1)?.messageId||base||'',
+          messages:window.FlowerPocketBase.mergeMessages(serverRows,[result.message])});
         if(session?.access.orderId===id&&session.access.chatToken===current.access.chatToken)realtimeSignal(id);
       }
     } catch (error) {
       if(current.sendAttempt!==attempt)return;
       if(error?.code==='ORDER_NOT_FOUND'&&forgetConfirmedDeletedOrder(before)){permanent=true;return;}
       if(error?.code==='CHAT_ACCESS_DENIED'){permanent=true;rejectChatAccess(current,before);return;}
-      if(['FILE_TOO_LARGE','FILE_TYPE_NOT_SUPPORTED','ATTACHMENT_LIMIT','MESSAGE_CONFLICT'].includes(error?.code)){
-        permanent=true;return;
+      if(['FILE_TOO_LARGE','FILE_TYPE_NOT_SUPPORTED','ATTACHMENT_LIMIT','ATTACHMENTS_DISABLED','MESSAGE_CONFLICT'].includes(error?.code)){
+        permanent=true;
+        if(session===current){
+          showChatError(errorText(error),()=>{
+            // Explicitly remove the definitively rejected file so a replacement can be chosen.
+            // Preserve any unsent text; do not silently discard the outbox.
+            if(session!==current)return;
+            const rejected=readPendingChats(id).find(row=>row.clientMessageId===pending.clientMessageId);
+            if(!rejected)return;
+            if(rejected.text&&input.value.trim()){
+              showChatError('Сначала сохраните набранный текст, затем повторите исправление.');return;
+            }
+            removePendingChat(id,pending.clientMessageId);
+            if(rejected.text)input.value=rejected.text;
+            renderHistory(current,current.initialHistory||[]);configureComposer(current);
+            showChatError('Выберите файл заново или отправьте текст.');queueChatDrain(current,0);
+          });
+        }
+        return;
       }
       retryDelay=current.retryDelay=Math.min(30000,Math.max(3000,(current.retryDelay||1500)*2));
     } finally {
@@ -8212,10 +8328,25 @@ document.addEventListener("click", (e) => {
   input.addEventListener('blur',()=>{if(session)void maybeShowChatPush(session);});
   function resume() {
     syncRealtimeWatches();
-    if (document.hidden) {stopChatPolling();clearTimeout(realtimeTimer);realtimeTimer=null;realtimeDirty.clear();return;}
-    void refreshSummaries();
-    if(session&&!session.warning)void loadChat(session);
-    if(session&&!session.warning)queueChatDrain(session,0);
+    if (document.hidden) {
+      stopChatPolling();clearTimeout(realtimeTimer);realtimeTimer=null;realtimeDirty.clear();summaryDirty.clear();
+      // iOS may suspend SSE in the background without delivering onState(false).
+      for(const watch of realtimeWatches.values()){watch.synced=false;watch.summaryKnown=false;watch.pendingTextsPulled=false;}
+      return;
+    }
+    const current=session&&!session.warning?session:null;
+    if(current){
+      const watch=healthyChatWatch(current.access);
+      if(watch){watch.synced=false;watch.pendingTextsPulled=false;}
+      realtimeDirty.delete(current.access.orderId);
+      pullPendingRealtimeText(current);
+      // If a write/read is already in flight, let the existing dirty-signal path reconcile afterwards.
+      if(current.loading||current.busy)realtimeSignal(current.access.orderId);
+      else void loadChat(current);
+      queueChatDrain(current,0);
+    }
+    const others=new Set(savedOrders.filter(order=>order.orderId!==current?.access.orderId).map(order=>order.orderId));
+    if(others.size)void refreshSummaries(others);
     for(const waiting of chatOutbox.values())queueChatDrain(waiting,0);
   }
   document.addEventListener('visibilitychange',resume);
@@ -8230,8 +8361,10 @@ document.addEventListener("click", (e) => {
   });
   setInterval(()=>{
     if(document.hidden||Date.now()<summaryFallbackAfter)return;
-    const ids=new Set(savedOrders.filter(order=>!realtimeWatches.get(order.orderId)?.ready&&
-      (order.orderId!==session?.access.orderId||session.warning)).map(order=>order.orderId));
+    const ids=new Set(savedOrders.filter(order=>{
+      const watch=realtimeWatches.get(order.orderId),active=session?.access.orderId===order.orderId&&!session.warning;
+      return (!watch?.ready&&!active)||(watch?.ready&&watch.summaryKnown===false&&(!active||watch.synced));
+    }).map(order=>order.orderId));
     if(ids.size)void refreshSummaries(ids);
   },30000);
   updateTools();renderSavedOrdersSummary();void refreshSummaries();syncRealtimeWatches();

@@ -12028,7 +12028,7 @@ dialog#flowerChatPushPrompt #flowerChatPushLater {
 }
 
 
-/* Botanical Smart Viewport 1.0 — layout only. Append after Optical Lens 3.2. */
+/* Botanical Smart Viewport 1.1 — layout only. Append after Optical Lens 3.2. */
 html.botanical-scroll-lock { overflow:hidden !important; overscroll-behavior:none; }
 html.botanical-scroll-lock body {
   position:fixed !important;
@@ -12053,12 +12053,19 @@ html.botanical-scroll-lock body {
 }
 #orderChatModal.botanical-viewport-fit { padding:0; align-items:stretch; }
 #orderChatModal.botanical-viewport-fit > .order-chat-sheet {
-  height:100%; max-height:100%; min-height:0;
+  height:100%; max-height:100%; min-height:0; margin-bottom:0;
 }
+/* Use the safe area once, rather than adding the old 13px to it. */
 #orderChatModal.botanical-viewport-fit .order-chat-composer {
-  padding-bottom:7px; /* keyboard already accounts for bottom safe area */
+  padding-bottom:max(7px, env(safe-area-inset-bottom,0px));
+}
+html.botanical-keyboard-open #orderChatModal.botanical-viewport-fit .order-chat-composer {
+  padding-bottom:7px;
 }
 #orderChatModal.botanical-viewport-fit .order-chat-header {
+  padding-top:calc(11px + max(0px, calc(env(safe-area-inset-top,0px) - var(--botanical-vv-top,0px))));
+}
+html.botanical-keyboard-open #orderChatModal.botanical-viewport-fit .order-chat-header {
   padding-top:max(8px,calc(env(safe-area-inset-top,0px) - var(--botanical-vv-top,0px)));
 }
 #checkoutModal.botanical-viewport-fit {
@@ -12072,9 +12079,9 @@ html.botanical-scroll-lock body {
 }
 #orderLabelModal.botanical-viewport-fit, #restoreOrderModal.botanical-viewport-fit { padding:8px 12px; }
 /* Compact layout only for a very short visual viewport (e.g. landscape). */
-html.botanical-keyboard-compact #orderChatModal.botanical-viewport-fit .order-chat-header { min-height:46px; padding-block:4px; }
+html.botanical-keyboard-compact.botanical-keyboard-open #orderChatModal.botanical-viewport-fit .order-chat-header { min-height:46px; padding-block:4px; }
 html.botanical-keyboard-compact #orderChatModal.botanical-viewport-fit .order-chat-privacy { display:none; }
-html.botanical-keyboard-compact #orderChatModal.botanical-viewport-fit .order-chat-composer { padding-block:4px; }
+html.botanical-keyboard-compact.botanical-keyboard-open #orderChatModal.botanical-viewport-fit .order-chat-composer { padding-block:4px; }
 html.botanical-keyboard-compact #orderChatModal.botanical-viewport-fit .order-chat-file-preview { padding-block:3px; }
 html.botanical-keyboard-compact #orderChatModal.botanical-viewport-fit .order-chat-quota { min-height:0; padding-block:2px; }
 /* The catalog must not shine through the translucent software keyboard.

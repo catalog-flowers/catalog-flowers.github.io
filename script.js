@@ -8702,7 +8702,7 @@ document.addEventListener("click", (e) => {
   else initCrystalTouch();
 })();
 
-/* Botanical Smart Viewport 1.0 — replaces Botanical Modal Fit JS.
+/* Botanical Smart Viewport 1.1 — replaces Botanical Modal Fit JS.
    No requests, polling, dependencies or global scrollIntoView for forms. */
 (() => {
   'use strict';
@@ -8800,7 +8800,11 @@ document.addEventListener("click", (e) => {
     root.classList.toggle('botanical-keyboard-compact',keyboard&&h<290);
     // Fit only chat and the modal which owns an actual text field. Search stays a normal scrollable page.
     const owner=field&&[...modals].reverse().find(el=>el.contains(field)&&shown.includes(el));
-    const target=keyboard&&unzoomed?(owner|| (activeFit&&shown.includes(activeFit)?activeFit:null) || (chatOpen?chat:null)):null;
+    // Mobile chat remains fitted to the actual visible viewport after keyboard dismissal.
+    const fullMobileChat = chatOpen && coarse() && innerWidth <= 430;
+    const target = !unzoomed ? null : keyboard
+      ? (owner || (activeFit && shown.includes(activeFit) ? activeFit : null) || (chatOpen ? chat : null))
+      : (fullMobileChat ? chat : null);
     const fit=target&&target.tagName!=='DIALOG'?target:null;
     const geometry=[fit?.id||'',h,width,offset,left,keyboard].join('|');
     const changed=geometry!==lastGeometry||field!==lastField||top!==lastModal;

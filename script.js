@@ -3208,6 +3208,12 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
       const cartQty = getCartQuantity(product.id);
       addToCart(product, cartQty > 0 ? 1 : qty);
       vibrate(15);
+      // Same desktop keyboard workflow as the tomato catalogue. Do not steal
+      // focus from a product modal or open a software keyboard on touch devices.
+      if (hasDesktopSearchQuery() && canUseDesktopCatalogSearch()) {
+        searchInput.focus({ preventScroll: true });
+        searchInput.select();
+      }
     });
 
     /* POPUP */
@@ -5806,6 +5812,20 @@ const resetCatalogFilters = document.getElementById("resetCatalogFilters");
 
 let searchFrame = 0;
 
+/* Botanical Smart Search 1.0 — desktop quick entry from Tomato. */
+function hasDesktopSearchQuery() {
+  return window.matchMedia("(hover: hover) and (pointer: fine)").matches &&
+    Boolean(searchInput.value.trim());
+}
+
+function canUseDesktopCatalogSearch() {
+  return catalogReady && !document.hidden && catalog.clientWidth > 0 &&
+    !catalogPopupPending && document.body.style.overflow !== "hidden" &&
+    !document.querySelector("dialog[open]") &&
+    !document.querySelector(".header")?.classList.contains("season-closed") &&
+    !document.getElementById("flowerCategoryMenu")?.open && !getTopVisibleDialog();
+}
+
 function matchingCatalogProducts(normalizedSearch) {
   const searchVariants = getSearchVariants(normalizedSearch);
   const numericMatch = normalizedSearch.match(/^(?:#|№)?(\d+)$/);
@@ -5852,6 +5872,24 @@ searchInput.addEventListener("input", () => {
   searchFrame = requestAnimationFrame(applyProductSearch);
 });
 
+searchInput.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.repeat || event.isComposing || event.keyCode === 229 ||
+      !hasDesktopSearchQuery() || !canUseDesktopCatalogSearch()) return;
+  event.preventDefault();
+
+  // Flush pending input before counting. The virtualised DOM contains only
+  // a window of the full results, so never count .product elements here.
+  if (searchFrame) cancelAnimationFrame(searchFrame);
+  applyProductSearch();
+  if (catalogRenderedProducts.length !== 1) return;
+  const product = catalogRenderedProducts[0];
+  if (product.available !== true) return;
+  const card = catalogCards.get(0);
+  if (!card?.isConnected || String(card.dataset.productId) !== String(product.id) ||
+      !card.getClientRects().length) return;
+  const addButton = card.querySelector(".add-btn");
+  if (addButton && !addButton.disabled) addButton.click();
+});
 
 function clearSearch() {
   searchInput.value = "";

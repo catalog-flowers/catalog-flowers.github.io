@@ -12159,3 +12159,40 @@ html.botanical-keyboard-compact.botanical-keyboard-open #orderChatModal.botanica
     padding-bottom:max(7px,env(safe-area-inset-bottom,0px));
   }
 }
+
+
+/* Botanical Smart Viewport 1.4 — dedicated iPhone Home Screen chat.
+   Keep the root in normal flow; do not clip a large viewport inside fixed body. */
+:root { --botanical-viewport-revision: 1.4; }
+html.botanical-standalone-chat {
+  background:var(--flower-surface,#fdfcf6) !important;
+  min-height:var(--botanical-standalone-chat-height,100vh);
+  scrollbar-gutter:auto;
+}
+html.botanical-standalone-chat.botanical-scroll-lock body {
+  position:relative !important; inset:auto !important;
+  margin:0; padding:0; width:100%;
+  min-height:var(--botanical-standalone-chat-height,100vh);
+  overflow:visible !important; background:var(--flower-surface,#fdfcf6);
+}
+html.botanical-standalone-chat .app { position:static; }
+html.botanical-standalone-chat .app > :not(#orderChatModal):not(dialog),
+html.botanical-standalone-chat body > .legal-links,
+html.botanical-standalone-chat #backToTopBtn,
+html.botanical-standalone-chat #flowerMiniCart { visibility:hidden; }
+html.botanical-standalone-chat #orderChatModal.botanical-chat-edge {
+  position:absolute !important;
+  box-sizing:border-box;
+  background:var(--flower-surface,#fdfcf6);
+}
+html.botanical-standalone-chat #orderChatModal.botanical-chat-edge:not(.botanical-viewport-fit) {
+  inset:0 0 auto !important; width:100% !important;
+  height:var(--botanical-chat-full-height,100vh) !important;
+  max-height:none !important;
+}
+html.botanical-standalone-chat #orderChatModal.botanical-chat-edge > .order-chat-sheet {
+  height:100%; max-height:100%; border:0; box-shadow:none; animation:none;
+}
+html.botanical-standalone-chat #orderChatModal.botanical-chat-edge:not(.botanical-viewport-fit) .order-chat-composer {
+  padding-bottom:max(7px,env(safe-area-inset-bottom,0px),calc(var(--botanical-chat-unavailable-bottom,0px) + 7px));
+}

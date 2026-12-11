@@ -8877,7 +8877,7 @@ document.addEventListener("click", (e) => {
   else initCrystalTouch();
 })();
 
-/* Botanical Smart Viewport 1.3 — Chat Bottom Recovery — replaces Botanical Modal Fit JS.
+/* Botanical Smart Viewport 1.4 — Standalone Chat Layout — replaces Botanical Modal Fit JS.
    No requests, polling, dependencies or global scrollIntoView for forms. */
 (() => {
   'use strict';
@@ -8890,6 +8890,24 @@ document.addEventListener("click", (e) => {
   const chat = document.getElementById('orderChatModal');
   const messages = document.getElementById('orderChatMessages');
   const coarse = () => matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+  const iphoneStandalone = () => /iPhone|iPod/i.test(navigator.userAgent) &&
+    (navigator.standalone === true || matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches);
+  let standaloneChat = false;
+  // Measure CSS large/dynamic viewport and resolved hardware insets, not env() strings.
+  const probe = document.createElement('div');
+  probe.setAttribute('aria-hidden','true');
+  probe.style.cssText='position:fixed;top:0;left:0;width:0;height:100vh;min-height:0;max-height:none;box-sizing:content-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);border:0;visibility:hidden;pointer-events:none;overflow:hidden';
+  // Fixed, invisible measuring element; removed immediately after reading.
+  const measureLarge = () => {
+    const prior=probe.isConnected; if(!prior)body.appendChild(probe);
+    const css=getComputedStyle(probe), large=parseFloat(css.height)||0,
+      safeTop=parseFloat(css.paddingTop)||0,safeBottom=parseFloat(css.paddingBottom)||0;
+    if(!prior)probe.remove();
+    return {large,safeTop,safeBottom};
+  };
+  const resetStandaloneScroll = () => {
+    if(standaloneChat&&(scrollY!==0||scrollX!==0))window.scrollTo({top:0,left:0,behavior:'instant'});
+  };
   const visible = el => !!el && el.isConnected && !el.hidden &&
     !el.closest('[hidden]') && (el.tagName !== 'DIALOG' || el.open) && el.getClientRects().length > 0;
   const editable = el => el instanceof HTMLElement && !el.matches(':disabled,[readonly]') &&
@@ -8975,6 +8993,16 @@ document.addEventListener("click", (e) => {
     // Mobile chat fills the largest current viewport measurement when the keyboard is closed.
     const owner=field&&[...modals].reverse().find(el=>el.contains(field)&&shown.includes(el));
     const fullMobileChat = chatOpen && coarse() && innerWidth <= 480 && unzoomed;
+    // iPhone Home Screen apps can underreport every dynamic viewport metric by
+    // one status-bar height. 100vh is a separate measurement. Keep the root in
+    // normal flow so a fixed, shortened body cannot clip the chat.
+    const useStandalone = fullMobileChat && iphoneStandalone();
+    if(standaloneChat!==useStandalone){
+      standaloneChat=useStandalone;
+      root.classList.toggle('botanical-standalone-chat',standaloneChat);
+      if(standaloneChat)resetStandaloneScroll();
+    }
+    if(standaloneChat)resetStandaloneScroll();
     let target = keyboard&&unzoomed
       ? (owner || (activeFit && shown.includes(activeFit) ? activeFit : null) || (chatOpen ? chat : null))
       : null;
@@ -8985,8 +9013,24 @@ document.addEventListener("click", (e) => {
     root.classList.toggle('botanical-chat-open',chatOpen&&keyboard&&(!fullMobileChat||Boolean(field)));
     // WebKit can report different fixed/layout/visual viewport heights after dismissal.
     // Use current measurements only (never an old portrait/keyboard baseline).
-    const fullHeight=fullMobileChat&&!fit?Math.ceil(Math.max(h,innerHeight,root.clientHeight)):0;
-    const geometry=[fit?.id||'',h,width,offset,left,keyboard,fullMobileChat,fullHeight].join('|');
+    let fullHeight=fullMobileChat&&!fit?Math.ceil(Math.max(h,innerHeight,root.clientHeight)):0;
+    let unavailableBottom=0;
+    if(standaloneChat&&!fit){
+      const {large,safeTop}=measureLarge();
+      const physical=Number(screen.height)||0;
+      const portrait=innerWidth<physical&&Math.abs(Number(screen.width)-innerWidth)<8;
+      // Do not guess keyboard height from screen.height or extend normal Safari.
+      // Accept the physical-screen fallback only for the small portrait status-bar discrepancy.
+      const candidate=Math.max(fullHeight,large);
+      const screenGap=physical-candidate;
+      fullHeight=Math.ceil(portrait&&screenGap>0&&screenGap<=100&&
+        (safeTop===0||Math.abs(screenGap-safeTop)<=12)?physical:candidate);
+      const gap=fullHeight-h;
+      // If WebKit really cannot paint/tap the missing strip, keep controls
+      // within its exposed viewport; do NOT add the safe inset a second time.
+      if(gap>0&&gap<=100)unavailableBottom=Math.ceil(gap);
+    }
+    const geometry=[fit?.id||'',h,width,offset,left,keyboard,fullMobileChat,fullHeight,standaloneChat,unavailableBottom].join('|');
     const changed=geometry!==lastGeometry||field!==lastField||top!==lastModal;
     if(changed){
       // Capture BEFORE modifying the grid height. Do not jump to the bottom for a reader of older messages.
@@ -8995,6 +9039,10 @@ document.addEventListener("click", (e) => {
       if(activeFit!==fit){resetFit();activeFit=fit;}
       chat?.classList.toggle('botanical-chat-edge',fullMobileChat);
       root.classList.toggle('botanical-chat-edge-open',fullMobileChat);
+      if(standaloneChat)set(root,'--botanical-standalone-chat-height',`${fit===chat?h:fullHeight||h}px`);
+      else root.style.removeProperty('--botanical-standalone-chat-height');
+      if(standaloneChat)set(chat,'--botanical-chat-unavailable-bottom',`${unavailableBottom}px`);
+      else chat?.style.removeProperty('--botanical-chat-unavailable-bottom');
       if(fullHeight)set(chat,'--botanical-chat-full-height',`${fullHeight}px`);
       else chat?.style.removeProperty('--botanical-chat-full-height');
       if(fit){
@@ -9022,7 +9070,13 @@ document.addEventListener("click", (e) => {
   // Observe only actual overlay state, never message or catalogue mutations.
   const observer=new MutationObserver(schedule);
   modals.forEach(el=>observer.observe(el,{attributes:true,attributeFilter:['hidden','open','style','class','aria-hidden']}));
-  document.addEventListener('focusin',schedule);document.addEventListener('focusout',schedule);
+  function focusChanged(){
+    schedule();
+    // Bounded recovery after WebKit's keyboard animation; no periodic timer.
+    if(standaloneChat)for(const delay of [80,250,450])setTimeout(()=>{if(standaloneChat)schedule();},delay);
+  }
+  document.addEventListener('focusin',focusChanged);document.addEventListener('focusout',focusChanged);
+  window.addEventListener('scroll',()=>{if(standaloneChat&&(scrollY||scrollX))schedule();},{passive:true});
   vv?.addEventListener('resize',schedule,{passive:true});vv?.addEventListener('scroll',schedule,{passive:true});
   window.addEventListener('resize',schedule,{passive:true});window.addEventListener('pageshow',schedule);
   document.addEventListener('visibilitychange',schedule);
@@ -9051,5 +9105,31 @@ document.addEventListener("click", (e) => {
     e.preventDefault();
   }
   function endTouch(){touch=null;}
+  // Read-only, local diagnostics. Five taps on the heading within 4 seconds.
+  let debugTaps=0,debugAt=0;
+  function viewportSnapshot(){
+    const rect=el=>{const r=el?.getBoundingClientRect();return r?{top:Math.round(r.top),bottom:Math.round(r.bottom),height:Math.round(r.height)}:null;};
+    const {large,safeTop,safeBottom}=measureLarge();
+    return {version:'1.4',css:getComputedStyle(root).getPropertyValue('--botanical-viewport-revision').trim(),standalone:iphoneStandalone(),standaloneLayout:standaloneChat,keyboard,
+      screen:[screen.width,screen.height],inner:[innerWidth,innerHeight],root:[root.clientWidth,root.clientHeight],
+      visual:vv?{height:Math.round(vv.height),top:Math.round(vv.offsetTop),scale:vv.scale}:null,
+      large,safeTop,safeBottom,scrollY,bodyPosition:getComputedStyle(body).position,
+      chat:rect(chat),sheet:rect(chat?.querySelector('.order-chat-sheet')),composer:rect(document.getElementById('orderChatComposer')),
+      input:rect(document.getElementById('orderChatInput'))};
+  }
+  window.BotanicalViewport=Object.freeze({snapshot:viewportSnapshot});
+  chat?.querySelector('.order-chat-heading')?.addEventListener('click',()=>{
+    const now=Date.now();if(now-debugAt>4000)debugTaps=0;debugAt=now;
+    if(++debugTaps<5)return;debugTaps=0;
+    const data=viewportSnapshot();
+    alert('Viewport '+data.version+' / CSS '+(data.css||'?')+'\n'+
+      'PWA: '+data.standalone+' / layout: '+data.standaloneLayout+' / keyboard: '+data.keyboard+'\n'+
+      'Screen: '+data.screen.join(' × ')+'\nInner: '+data.inner.join(' × ')+' / root: '+data.root.join(' × ')+'\n'+
+      'Visual: '+(data.visual?`${data.visual.height}, top ${data.visual.top}, scale ${data.visual.scale}`:'—')+'\n'+
+      '100vh: '+data.large+' / safe: '+data.safeTop+' / '+data.safeBottom+'\n'+
+      'Body: '+data.bodyPosition+' / scroll: '+data.scrollY+'\n'+
+      'Chat: '+data.chat?.top+'…'+data.chat?.bottom+' / sheet: '+data.sheet?.bottom+'\n'+
+      'Composer: '+data.composer?.bottom+' / input: '+data.input?.bottom);
+  });
   schedule();
 })();

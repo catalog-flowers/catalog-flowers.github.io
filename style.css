@@ -11946,3 +11946,84 @@ dialog#flowerChatPushPrompt #flowerChatPushLater {
   dialog#flowerChatPushPrompt { padding: 17px 10px 9px; border-radius: 30px; }
   dialog#flowerChatPushPrompt .fpw-description { margin-bottom: 14px; }
 }
+
+
+/* Botanical Glass Depth 2.0 — stronger lens. Use instead of depth.css. */
+.header {
+  box-shadow:
+    inset 0 0 0 3px #ffffffb3,
+    inset 0 0 0 5px #dce5c5a6,
+    inset 0 8px 12px #ffffff60,
+    inset 0 -12px 20px #738b4940,
+    inset 9px 0 14px -9px #71874d99,
+    inset -10px 0 15px -9px #637c4699,
+    0 3px 4px #53694b30,
+    0 8px 18px #53694b40;
+}
+.header::after {
+  content: "";
+  position: absolute;
+  inset: 5px;
+  border-radius: calc(var(--radius-panel) - 5px);
+  pointer-events: none;
+  z-index: -1;
+  background:
+    radial-gradient(ellipse 40% 5% at 37% 0%, #ffffffd9 0%, #ffffff60 28%, transparent 100%),
+    radial-gradient(ellipse 10% 5% at 93% 3%, #fffaffd5 0%, #fffaff72 24%, #fffaff28 58%, transparent 100%),
+    radial-gradient(ellipse 24% 4% at 78% 99%, #fffdf0ef 0%, #fff3d878 35%, transparent 100%),
+    radial-gradient(ellipse 3% 28% at 99% 73%, #f8e9ffd9 0%, transparent 100%),
+    radial-gradient(ellipse 3% 25% at 0% 40%, #ffffffae 0%, transparent 100%);
+  box-shadow:
+    inset 0 1px 2px #ffffffe8,
+    inset 0 -2px 3px #f7ffdfb0,
+    inset 0 -10px 11px -6px #536b3db3,
+    inset -9px 0 12px -8px #526b3fa6;
+}
+
+/* White Highlight B2 — Smooth left reflection. Right reflection unchanged. */
+.header::before {
+  top: 7px;
+  left: 7px;
+  width: 61%;
+  height: 57px;
+  border-radius: 22px 0 0 0;
+  clip-path: none;
+  -webkit-mask: radial-gradient(ellipse 100% 100% at 0% 0%, #000 0%, #000 48%, transparent 100%);
+  mask: radial-gradient(ellipse 100% 100% at 0% 0%, #000 0%, #000 48%, transparent 100%);
+  background:
+    radial-gradient(ellipse 79% 112% at 12% -12%, #fffffff2 0%, #ffffffb5 25%, #ffffff68 49%, #ffffff25 75%, transparent 100%),
+    radial-gradient(ellipse 82% 65% at 30% 0%, #ffffff76 0%, #ffffff2b 40%, transparent 100%);
+}
+
+/* Botanical Optical Lens Numbers — approved 3.1. */
+.product-title > .flower-product-number,
+.popup-title > .flower-product-number {
+  --number-lens-edge: #657f435e;
+}
+.product.in-cart .product-title > .flower-product-number,
+.flower-popup-in-cart .popup-title > .flower-product-number {
+  --number-lens-edge: #96722b66;
+}
+.product[data-available="false"] .product-title > .flower-product-number,
+.popup[data-available="false"] .popup-title > .flower-product-number {
+  --number-lens-edge: #a45b5266;
+}
+.product-title > .flower-product-number,
+.popup-title > .flower-product-number,
+.product.in-cart .product-title > .flower-product-number,
+.flower-popup-in-cart .popup-title > .flower-product-number,
+.product[data-available="false"] .product-title > .flower-product-number,
+.popup[data-available="false"] .popup-title > .flower-product-number {
+  background-image:
+    radial-gradient(ellipse 66% 52% at 15% 0%, #fffffff5 0%, #ffffffa8 24%, #ffffff40 60%, #ffffff00 100%),
+    radial-gradient(ellipse 23% 14% at 89% 10%, #ffffffea 0%, #ffffff64 39%, #ffffff00 100%),
+    radial-gradient(ellipse 61% 16% at 72% 96%, var(--number-glass-rim) 0%, #ffffff00 100%),
+    linear-gradient(155deg, var(--number-glass-top) 0%, var(--number-glass-bottom) 70%, var(--number-glass-top) 100%);
+  box-shadow:
+    inset 0 1px 1px #fffffff0,
+    inset 0 0 0 1px var(--number-glass-rim),
+    inset -3px -3px 4px var(--number-lens-edge),
+    inset 0 -5px 7px var(--number-glass-shade),
+    inset 0 3px 5px #ffffff49,
+    1px 2px 3px #35472d30;
+}

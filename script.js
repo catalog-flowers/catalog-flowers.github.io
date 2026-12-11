@@ -8744,7 +8744,7 @@ document.addEventListener("click", (e) => {
   else initCrystalTouch();
 })();
 
-/* Botanical Smart Viewport 1.1 — replaces Botanical Modal Fit JS.
+/* Botanical Smart Viewport 1.2 — Chat Edge-to-Edge — replaces Botanical Modal Fit JS.
    No requests, polling, dependencies or global scrollIntoView for forms. */
 (() => {
   'use strict';
@@ -8838,23 +8838,27 @@ document.addEventListener("click", (e) => {
     keyboard=Boolean(coarse()&&unzoomed&&loss>85&&(field||keyboard));
     if(!keyboard&&!field&&unzoomed)baseline=h;
     root.classList.toggle('botanical-keyboard-open',keyboard);
-    root.classList.toggle('botanical-chat-open',chatOpen&&keyboard);
     root.classList.toggle('botanical-keyboard-compact',keyboard&&h<290);
-    // Fit only chat and the modal which owns an actual text field. Search stays a normal scrollable page.
+    // Mobile chat uses CSS fixed edges when not editing, never a cached viewport height.
     const owner=field&&[...modals].reverse().find(el=>el.contains(field)&&shown.includes(el));
-    // Mobile chat remains fitted to the actual visible viewport after keyboard dismissal.
-    const fullMobileChat = chatOpen && coarse() && innerWidth <= 430;
-    const target = !unzoomed ? null : keyboard
+    const fullMobileChat = chatOpen && coarse() && innerWidth <= 480 && unzoomed;
+    let target = keyboard&&unzoomed
       ? (owner || (activeFit && shown.includes(activeFit) ? activeFit : null) || (chatOpen ? chat : null))
-      : (fullMobileChat ? chat : null);
+      : null;
+    // WebKit can leave visualViewport.height reduced after focus has already left the composer.
+    // Do not keep a stale keyboard-sized box on screen while the user is not editing.
+    if(fullMobileChat && target===chat && !field)target=null;
     const fit=target&&target.tagName!=='DIALOG'?target:null;
-    const geometry=[fit?.id||'',h,width,offset,left,keyboard].join('|');
+    root.classList.toggle('botanical-chat-open',chatOpen&&keyboard&&(!fullMobileChat||Boolean(field)));
+    const geometry=[fit?.id||'',h,width,offset,left,keyboard,fullMobileChat].join('|');
     const changed=geometry!==lastGeometry||field!==lastField||top!==lastModal;
     if(changed){
       // Capture BEFORE modifying the grid height. Do not jump to the bottom for a reader of older messages.
       const stick=chatOpen&&messages&&messages.scrollHeight-messages.scrollTop-messages.clientHeight<100;
       const oldTop=messages?.scrollTop||0;
       if(activeFit!==fit){resetFit();activeFit=fit;}
+      chat?.classList.toggle('botanical-chat-edge',fullMobileChat);
+      root.classList.toggle('botanical-chat-edge-open',fullMobileChat);
       if(fit){
         set(root,'--botanical-vv-top',`${Math.max(0,offset)}px`);
         set(root,'--botanical-vv-left',`${Math.max(0,left)}px`);
@@ -8862,7 +8866,7 @@ document.addEventListener("click", (e) => {
         set(root,'--botanical-vv-height',`${Math.max(1,h)}px`);
         fit.classList.add('botanical-viewport-fit');
       }
-      if(chatOpen&&messages&&(fit===chat||wasKeyboard!==keyboard||lastGeometry.startsWith('orderChatModal|'))){
+      if(chatOpen&&messages&&(fullMobileChat||fit===chat||wasKeyboard!==keyboard||lastGeometry.startsWith('orderChatModal|'))){
         void messages.offsetHeight;
         messages.scrollTop=stick?messages.scrollHeight:oldTop;
       }

@@ -12091,3 +12091,43 @@ html.botanical-chat-open body > .legal-links,
 html.botanical-chat-open #backToTopBtn,
 html.botanical-chat-open #flowerMiniCart { visibility:hidden; }
 html.botanical-chat-open #orderChatModal { background:var(--flower-surface,#f4f4e9); }
+
+
+/* Botanical Smart Viewport 1.2 — Chat Edge-to-Edge; phone chat only.
+   No keyboard: fixed viewport edges, no JS-derived height. Keyboard: use existing VisualViewport fit.
+   The system safe area is padded exactly once and shares the opaque chat background. */
+html.botanical-chat-edge-open {
+  background:var(--flower-surface,#f4f4e9);
+}
+#orderChatModal.botanical-chat-edge {
+  padding:0;
+  align-items:stretch;
+  background:var(--flower-surface,#f4f4e9);
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+}
+#orderChatModal.botanical-chat-edge:not(.botanical-viewport-fit) {
+  inset:0 !important;
+  width:auto !important;
+  height:auto !important;
+  max-height:none !important;
+  overflow:hidden;
+}
+#orderChatModal.botanical-chat-edge > .order-chat-sheet {
+  width:100%; max-width:none;
+  height:100%; max-height:100%; min-height:0;
+  margin:0; border-radius:0;
+}
+#orderChatModal.botanical-chat-edge:not(.botanical-viewport-fit) > .order-chat-sheet {
+  height:auto; max-height:none;
+  align-self:stretch;
+}
+#orderChatModal.botanical-chat-edge:not(.botanical-viewport-fit) .order-chat-composer {
+  padding-bottom:max(7px,env(safe-area-inset-bottom,0px));
+}
+#orderChatModal.botanical-chat-edge.botanical-viewport-fit .order-chat-composer {
+  padding-bottom:7px;
+}
+html.botanical-keyboard-compact.botanical-keyboard-open #orderChatModal.botanical-chat-edge.botanical-viewport-fit .order-chat-composer {
+  padding-block:4px;
+}

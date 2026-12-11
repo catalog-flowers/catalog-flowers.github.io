@@ -1537,15 +1537,23 @@ async function sendOrderWithRecovery(orderPayload, onRecovery, retry = false) {
     ? ADDON_SUBMIT_REQUEST_TIMEOUT
     : ORDER_SUBMIT_REQUEST_TIMEOUT;
   if (ONLINE_ORDERS) {
+    // Повторяем только временные сбои, с неизменным телом и ID.
+    const temporary = code => ["REQUEST_TIMEOUT", "NETWORK_ERROR", "BUSY",
+      "SERVER_UNAVAILABLE", "ORDERS_CONFIG_UNAVAILABLE", "CHAT_UNAVAILABLE"].includes(code);
+    let result;
     try {
-      return await window.FlowerOrders.post("order_submit", orderPayload, {timeoutMs:initialTimeout,retry});
+      result = await window.FlowerOrders.post("order_submit", orderPayload, {timeoutMs:initialTimeout,retry});
+      if (result?.success !== false || !temporary(result.code)) return result;
     } catch (error) {
-      if (error?.code !== "REQUEST_TIMEOUT") throw error;
-      if (typeof onRecovery === "function") onRecovery();
-      return window.FlowerOrders.post("order_submit", orderPayload, {
-        timeoutMs:ORDER_RECOVERY_REQUEST_TIMEOUT,retry:true,
-      });
+      if (!temporary(error?.code)) throw error;
     }
+    if (typeof onRecovery === "function") onRecovery();
+    if (navigator.onLine === false || document.hidden) {
+      throw Object.assign(new Error("Ожидаем восстановления связи"), {code:"NETWORK_ERROR"});
+    }
+    return window.FlowerOrders.post("order_submit", orderPayload, {
+      timeoutMs:ORDER_RECOVERY_REQUEST_TIMEOUT,retry:true,
+    });
   }
 
   try {
@@ -3516,6 +3524,7 @@ document.getElementById("checkoutBtn").onclick = () => {
 
       checkoutBox.classList.add("modal-open-medium");
       checkoutOpening = false;
+      resumePendingFlowerOrder();
 
       setTimeout(() => {
         checkoutBox.classList.remove("modal-open-medium");
@@ -3680,8 +3689,8 @@ document.body.appendChild(blocker);
   return sendOrderWithRecovery(orderPayload, () => {
     if (!orderSubmitError) return;
     orderSubmitError.textContent = orderPayload.mode === "addon"
-      ? "Дозаказ отправлен. Проверяем подтверждение сервера…"
-      : "Заказ отправлен. Проверяем подтверждение сервера…";
+      ? "Проверяем подтверждение дозаказа…"
+      : "Проверяем подтверждение заказа…";
     orderSubmitError.hidden = false;
   }, Boolean(pendingRequest))
     .then((result) => {
@@ -3871,21 +3880,14 @@ document.body.appendChild(blocker);
         return;
       }
 
-      btn.textContent = "Проверить отправку";
+      btn.textContent = "Повторить сейчас";
 
       if (orderSubmitError) {
-        orderSubmitError.textContent =
-          err && err.code === "REQUEST_TIMEOUT"
-            ? "Подтверждение задерживается. Нажмите «Проверить отправку»: повтор использует тот же запрос и не создаст дубль."
-            : "Не удалось получить подтверждение. Отправка сохранена — нажмите «Проверить отправку».";
+        orderSubmitError.textContent = "Подтверждение пока не получено. Отправка сохранена. Каталог повторит проверку при возвращении связи или следующем открытии.";
         orderSubmitError.hidden = false;
       }
 
-      showToast(
-        err && err.code === "REQUEST_TIMEOUT"
-          ? "Подтверждение задерживается. Отправка сохранена"
-          : "Подтверждение не получено. Отправка сохранена",
-      );
+      showToast("Ожидаем подтверждения заказа. Отправка сохранена.");
     });
 }
 
@@ -4306,15 +4308,37 @@ function prepareCheckoutForOpen() {
     const button = document.getElementById("createOrderBtn");
     const status = document.getElementById("orderSubmitError");
     const pending = getPendingOrderPayload(readPendingOrderRequest());
-    if (button) button.textContent = "Проверить отправку";
+    if (button) button.textContent = "Повторить сейчас";
     if (status) {
-      status.textContent = "Есть неподтверждённая отправка" +
-        (pending ? " для «" + pending.name + "»" +
-          (pending.selectedOrderId ? " в заказ " + pending.selectedOrderId : "") : "") +
-        ". Кнопка проверит прежнюю отправку без создания дубля.";
+      status.textContent = pending
+        ? "Проверяем подтверждение предыдущего заказа автоматически."
+        : "Не удалось прочитать сохранённую отправку. Обратитесь к продавцу, не создавая заказ повторно.";
       status.hidden = false;
     }
+    if (button && !pending) button.disabled = true;
   }
+}
+
+/* Botanical Order Recovery — только сохранённая, ранее начатая отправка.
+   Без фонового опроса; возобновление по событиям видимого приложения. */
+function resumePendingFlowerOrder(openCheckout = false) {
+  if (!ONLINE_ORDERS || orderSending || document.hidden || navigator.onLine === false) return false;
+  if (document.getElementById("loadingScreen") || document.querySelector("dialog[open]")) return false;
+  const pendingRequest = readPendingOrderRequest();
+  const payload = getPendingOrderPayload(pendingRequest);
+  if (!payload) return false;
+  const top = getTopVisibleDialog();
+  if (top !== checkoutModal) {
+    if (!openCheckout || top || checkoutOpening) return false;
+    prepareCheckoutForOpen();
+    checkoutModal.style.display = "flex";
+    lockBody();
+  }
+  // submitOrder использует сохранённый payload, а не изменённые поля формы.
+  document.getElementById("clientName").value = payload.name;
+  document.getElementById("clientPhone").value = payload.phone;
+  void submitOrder({pendingRequest});
+  return true;
 }
 
 function resetCheckoutAfterSuccessfulOrder() {
@@ -5667,6 +5691,7 @@ loadCatalogData()
     const finishPreparation = () => {
       window.BotanicalPerf?.mark("overlayClosedMs", performance.now());
       loadingScreen?.remove();
+      resumePendingFlowerOrder(true);
       if (!loadingScreen) warmRemainingProductImages();
       if (initialCatalogLoadSource === 'fresh-cache') void refreshCatalogInBackground();
     };
@@ -5795,10 +5820,16 @@ document.addEventListener("visibilitychange", () => {
 
 window.addEventListener("pageshow", () => {
   void refreshCatalogInBackground({ minimumAge: CATALOG_RESUME_REFRESH_AFTER });
+  resumePendingFlowerOrder(true);
 });
 
 window.addEventListener("online", () => {
   void refreshCatalogInBackground();
+  resumePendingFlowerOrder(true);
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) resumePendingFlowerOrder(true);
 });
 
 const searchInput = document.getElementById("searchInput");
@@ -6877,6 +6908,7 @@ document.addEventListener("click", (e) => {
   }
   function clearDeniedChat(current) {
     if(session!==current)return;
+    closeChatPushPrompt();
     releaseAttachmentViews(current);
     stopChatPolling();
     current.historyEpoch++;
@@ -7045,6 +7077,7 @@ document.addEventListener("click", (e) => {
     if (visible($('savedOrdersModal'))) closeSavedOrders();
     prepareCheckoutForOpen();
     checkoutModal.style.display='flex';lockBody();
+    resumePendingFlowerOrder();
   }
   bindPanelButton('retryPendingOrderBtn',retryPending);
   bindPanelButton('flowerRetryOrderBtn',retryPending);
@@ -7174,6 +7207,7 @@ document.addEventListener("click", (e) => {
     if (message&&retry) node.append(button('flower-order-secondary','Повторить',retry));
   }
   function closeChat(toList=true) {
+    closeChatPushPrompt();
     stopChatPolling();
     const receiptPending=session?.receiptPending;
     releaseAttachmentViews(session);
@@ -7211,6 +7245,7 @@ document.addEventListener("click", (e) => {
       addonReceipt={requestId:source.requestId,items:items.map(item=>({id:String(item.id),title:String(item.title),price:Number(item.price),qty:Number(item.qty)}))};
     }
     if (visible($('savedOrdersModal'))) closeSavedOrders();
+    closeChatPushPrompt();
     stopChatPolling();
     releaseAttachmentViews(session);
     const current={access,receiptPending,addonReceipt,busy:false,loading:false,active:order.chatActive===true,canCompose:!receiptPending,historyVerified:false,
@@ -7248,17 +7283,70 @@ document.addEventListener("click", (e) => {
   }
   // Возврат из карточки — только чтение; явный выбор вызывается из кнопки.
   window.openOrderChat_=orderId=>openChat(orderId,false);
+  // Botanical Push Welcome 1.0: one invitation per browser installation.
+  // The actual Web Push transport is unchanged; permission requires a click.
   const pushButton=$('flowerChatPushButton');
-  let pushPublicKey='',pushSubscribedOrders='',pushSubscribing=false;
+  const pushPrompt=$('flowerChatPushPrompt');
+  const pushEnable=$('flowerChatPushEnable');
+  const pushLater=$('flowerChatPushLater');
+  const pushNotice=$('flowerChatPushNotice');
+  const PUSH_DISMISS_KEY='flowerChatPushWelcomeDismissedV1';
+  let pushPublicKey='',pushSubscribedOrders='',pushRegistration=null,pushConfigRequest=null;
+  let pushDismissed=false,pushPromptSession=null,pushPromptBusy=false;
+  function chatPushSupported(){
+    return 'serviceWorker' in navigator&&'Notification' in window&&'PushManager' in window;
+  }
+  function pushInvitationDismissed(){
+    try{return pushDismissed||localStorage.getItem(PUSH_DISMISS_KEY)==='1';}
+    catch{return pushDismissed;}
+  }
+  function rememberPushDismissal(){
+    pushDismissed=true;
+    try{localStorage.setItem(PUSH_DISMISS_KEY,'1');}catch{}
+  }
+  function setPushNotice(message=''){
+    if(!pushNotice)return;
+    pushNotice.textContent=message;
+    pushNotice.hidden=!message;
+  }
+  function closeChatPushPrompt(){
+    pushPromptSession=null;
+    if(pushPrompt?.open)pushPrompt.close();
+  }
+  function dismissChatPushPrompt(){
+    rememberPushDismissal();closeChatPushPrompt();
+  }
+  async function getChatPushKey(){
+    if(pushPublicKey)return true;
+    if(!pushConfigRequest){
+      pushConfigRequest=(async()=>{
+        const config=await api.getConfig();
+        if(!/^[A-Za-z0-9_-]{87}$/.test(config.pushPublicKey||''))return false;
+        pushPublicKey=config.pushPublicKey;return true;
+      })().catch(()=>false).finally(()=>{pushConfigRequest=null;});
+    }
+    return pushConfigRequest;
+  }
   async function registerChatPush() {
-    if(!pushPublicKey||pushSubscribing||Notification.permission!=='granted')return;
+    if(!chatPushSupported()||!pushPublicKey||Notification.permission!=='granted')return false;
     const orders=api.proofs(savedOrders.filter(order=>order.syncState!=='unavailable'));
-    if(!orders.length)return;
-    const orderList=orders.map(order=>order.orderId).sort().join('|');
-    if(orderList===pushSubscribedOrders)return;
-    pushSubscribing=true;
-    try{
-      const worker=await navigator.serviceWorker.ready;
+    if(!orders.length)return false;
+    // Include the access proof, not only the number (a number can be reused).
+    const orderList=JSON.stringify(orders.map(order=>[order.orderId,order.chatToken]).sort((a,b)=>a[0].localeCompare(b[0])));
+    if(orderList===pushSubscribedOrders)return true;
+    if(pushRegistration){
+      await pushRegistration;
+      if(orderList===pushSubscribedOrders)return true;
+      return registerChatPush();
+    }
+    pushRegistration=(async()=>{
+      let timer;
+      let worker;
+      try{
+        worker=await Promise.race([navigator.serviceWorker.ready,new Promise((_,reject)=>{
+          timer=setTimeout(()=>reject(new Error('Service Worker не готов.')),8000);
+        })]);
+      }finally{clearTimeout(timer);}
       let subscription=await worker.pushManager.getSubscription();
       if(!subscription){
         const binary=atob((pushPublicKey+'=').replace(/-/g,'+').replace(/_/g,'/'));
@@ -7267,26 +7355,77 @@ document.addEventListener("click", (e) => {
       }
       assertSuccess(await api.post('chat_push_subscribe',{orders,subscription:subscription.toJSON()}));
       pushSubscribedOrders=orderList;
-      pushButton.textContent='Уведомления подключены';
-    }finally{pushSubscribing=false;}
+      if(pushButton)pushButton.textContent='Уведомления подключены';
+      return true;
+    })().finally(()=>{pushRegistration=null;});
+    return pushRegistration;
   }
   async function prepareChatPush() {
-    if(!pushButton||!savedOrders.length||!('serviceWorker' in navigator)||
-       !('Notification' in window)||!('PushManager' in window))return;
-    if(!pushPublicKey)try{
-      const config=await api.getConfig();
-      if(!/^[A-Za-z0-9_-]{87}$/.test(config.pushPublicKey||''))return;
-      pushPublicKey=config.pushPublicKey;
-    }catch{return;}
-    pushButton.hidden=Notification.permission==='denied';
+    if(!pushButton||!savedOrders.length||!chatPushSupported())return false;
+    if(Notification.permission==='denied'){pushButton.hidden=true;return false;}
+    if(!await getChatPushKey())return false;
+    if(Notification.permission==='denied'){pushButton.hidden=true;return false;}
+    pushButton.hidden=false;
     if(Notification.permission==='granted')void registerChatPush().catch(()=>{});
+    return true;
   }
-  pushButton?.addEventListener('click',async ()=>{
+  async function maybeShowChatPush(current){
+    // Never open from a cached/inactive chat, receipt, or unrelated session.
+    if(session!==current||!current.active||!current.historyVerified||current.receiptPending||
+       current.warning||document.hidden||!visible(chatModal)||!chatPushSupported()||
+       current.pushWelcomeChecked)return;
+    current.pushWelcomeChecked=true;
+    if(!await prepareChatPush())return;
+    if(session!==current||!current.active||!current.historyVerified||current.receiptPending||
+       current.warning||document.hidden||!visible(chatModal)||Notification.permission!=='default'||
+       pushInvitationDismissed()||!pushPrompt||typeof pushPrompt.showModal!=='function'||
+       pushPrompt.open||visible($('orderChatAttachmentViewer'))||document.activeElement===input)return;
+    pushPromptSession=current;
+    setPushNotice();
+    if(pushEnable){pushEnable.disabled=pushPromptBusy;pushEnable.textContent=pushPromptBusy?'Подключаем…':'Включить уведомления';}
+    try{pushPrompt.showModal();}catch{pushPromptSession=null;}
+  }
+  async function enableChatPush(fromPrompt=false){
+    if(pushPromptBusy||!chatPushSupported()||!pushPublicKey)return;
+    const originatingSession=pushPromptSession;
+    const showing=()=>fromPrompt&&pushPrompt?.open&&pushPromptSession===originatingSession;
+    pushPromptBusy=true;
+    if(pushEnable){pushEnable.disabled=true;pushEnable.textContent='Подключаем…';}
+    if(pushButton)pushButton.disabled=true;
+    setPushNotice();
     try{
+      // Do not await config or network before this call: Safari requires
+      // a direct user gesture for the system permission dialog.
       const permission=Notification.permission==='granted'?'granted':await Notification.requestPermission();
-      if(permission==='granted')await registerChatPush();
-      else if(permission==='denied')pushButton.hidden=true;
-    }catch{showToast('Не удалось подключить уведомления. Попробуйте ещё раз.');}
+      if(permission==='granted'){
+        if(!await registerChatPush())throw new Error('Подписка не подтверждена.');
+        rememberPushDismissal();
+        if(showing())closeChatPushPrompt();
+        showToast('Уведомления подключены');
+      }else if(permission==='denied'){
+        rememberPushDismissal();if(pushButton)pushButton.hidden=true;
+        if(showing())closeChatPushPrompt();
+        showToast('Уведомления запрещены в настройках устройства.');
+      }else{
+        if(showing())setPushNotice('Разрешение не выдано. Можно попробовать ещё раз.');
+      }
+    }catch{
+      const message='Не удалось подключить уведомления. Попробуйте ещё раз.';
+      if(showing())setPushNotice(message);else showToast(message);
+    }finally{
+      pushPromptBusy=false;
+      if(pushEnable){pushEnable.disabled=false;pushEnable.textContent='Включить уведомления';}
+      if(pushButton)pushButton.disabled=false;
+    }
+  }
+  pushButton?.addEventListener('click',()=>void enableChatPush());
+  pushEnable?.addEventListener('click',()=>void enableChatPush(true));
+  pushLater?.addEventListener('click',dismissChatPushPrompt);
+  pushPrompt?.addEventListener('cancel',event=>{event.preventDefault();dismissChatPushPrompt();});
+  // Prevent the catalogue's custom modal keyboard handling from closing chat.
+  // Native dialog retains focus trapping and handles Escape through cancel.
+  pushPrompt?.addEventListener('keydown',event=>{
+    if(event.key==='Escape'||event.key==='Tab')event.stopPropagation();
   });
   const savedModal=$('savedOrdersModal');
   if(pushButton&&savedModal&&typeof MutationObserver==='function'){
@@ -7741,6 +7880,8 @@ document.addEventListener("click", (e) => {
       showChatError('');
       configureComposer(current);
       if(pending&&!pending.invalid)queueChatDrain(current,0);
+      if(current.active)void maybeShowChatPush(current);
+      else closeChatPushPrompt();
       await markChatRead(current);
     }
   }

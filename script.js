@@ -788,9 +788,15 @@ function flowerPhotoFallback(img, original, placeholder) {
       pickup:String(payload.pickup || ''),orderLabel:String(payload.orderLabel || ''),
       mode:addon?'addon':'normal',selectedOrderId:addon?payload.selectedOrderId:'',items};
     if (addon) {
-      if (!isOrderId(payload.selectedOrderId) || !isToken(payload.chatToken))
-        throw failure('Нет подтверждённого доступа к выбранному заказу.');
-      common.chatToken = payload.chatToken;
+      if (!isOrderId(payload.selectedOrderId)) throw failure('Выберите заказ для дозаказа.');
+      if (payload.phoneAddon === true) {
+        if (!/^(?:7|8)?\d{10}$/.test(common.phone.replace(/\D/g,'')) || payload.chatToken)
+          throw failure('Проверьте телефон для дозаказа.');
+        common.phoneAddon = true;
+      } else {
+        if (!isToken(payload.chatToken)) throw failure('Нет подтверждённого доступа к выбранному заказу.');
+        common.chatToken = payload.chatToken;
+      }
     } else if (payload.customerOrderProof) {
       const {orderId,chatToken}=payload.customerOrderProof;
       if(!isOrderId(orderId)||!isToken(chatToken))throw failure('Нет подтверждённого доступа к сохранённому заказу.');
@@ -1790,6 +1796,7 @@ function closeTopDialogFromKeyboard(dialog) {
     lockBody();
   } else if (dialog.id === "sheetModal") {
     if (savedSheetMode) document.getElementById("closeSavedOrderCardBtn").click();
+    else if (phoneAddonReceiptVisible) document.getElementById("saveBtn").click();
   }
 }
 
@@ -3613,7 +3620,8 @@ document.body.appendChild(blocker);
   const selected = clientOrders.find(order => order.orderId === selectedOrderId);
   const selectedProof = window.FlowerOrders.proof(savedOrders.find(order=>order.orderId===selectedOrderId));
   let customerOrderProof;
-  if (orderMode === "addon" && selected && !pendingPayload) {
+  const phoneAddon = pendingPayload ? pendingPayload.phoneAddon === true : orderMode === "addon" && selected?.phoneAddon === true;
+  if (orderMode === "addon" && selected && !phoneAddon && !pendingPayload) {
     name = selected.order.name;
     phone = formatPhone(foundClient?.phone || phone);
     pickupText = selected.order.pickup;
@@ -3624,10 +3632,7 @@ document.body.appendChild(blocker);
       window.FlowerOrders.proof(order)) || savedOrders.find(order => order.syncState !== "unavailable" &&
         samePhone(order.phone) && window.FlowerOrders.proof(order));
     customerOrderProof = window.FlowerOrders.proof(savedOrder);
-    if (customer) {
-      name = customer.name;
-      pickupText = window.FlowerOrders.receivingCity(customer.pickup);
-    }
+    // Для самостоятельного заказа сохраняем введённые данные.
   }
 
   const payloadItems = pendingPayload ? pendingPayload.items || [] : cart;
@@ -3666,7 +3671,7 @@ document.body.appendChild(blocker);
       throw new Error("Достигнут предел сохранённых заказов. Сохраните личные коды доступа и обратитесь к продавцу.");
     orderPayload = pendingPayload ? {...pendingPayload} : window.FlowerOrders.orderPayload({
       name,phone,pickup:pickupText,mode:orderMode,selectedOrderId,
-      chatToken:selectedProof?.chatToken,customerOrderProof,orderLabel,items:submittedItems,
+      chatToken:phoneAddon?undefined:selectedProof?.chatToken,phoneAddon,customerOrderProof,orderLabel,items:submittedItems,
     });
     // Для новой отправки проверяем приём до сохранения идентификатора.
     // Уже сохранённую отправку проверяем с прежним ID даже при закрытом приёме.
@@ -3697,7 +3702,13 @@ document.body.appendChild(blocker);
       const resultError = getOrderResultError(result);
       if (resultError) throw resultError;
 
-      if (result.mode !== orderPayload.mode || result.order?.orderId !== result.orderId ||
+      const publicAddon = orderPayload.phoneAddon === true;
+      if (publicAddon) {
+        if (result.mode !== 'addon' || result.phoneAddon !== true || result.orderId !== orderPayload.selectedOrderId ||
+            result.seasonId !== window.FlowerOrders.seasonId || result.chatToken || result.order ||
+            !Number.isFinite(result.addedTotal) || Math.abs(result.addedTotal - submittedItems.reduce((sum,item)=>sum+Math.round(item.price*100)*item.qty,0)/100)>0.011)
+          throw new Error('Сервер не подтвердил дозаказ.');
+      } else if (result.mode !== orderPayload.mode || result.order?.orderId !== result.orderId ||
           !window.FlowerOrders.isToken(result.chatToken) ||
           (orderPayload.mode === "addon" && (result.orderId !== orderPayload.selectedOrderId || result.chatToken !== orderPayload.chatToken))) {
         throw new Error("Сервер не подтвердил выбранный заказ.");
@@ -3709,22 +3720,24 @@ document.body.appendChild(blocker);
       const orderId = result.orderId;
       // Полная карточка из Sheets, не сложение локального старого состава.
       const serverOrder = result.order;
-      name = serverOrder.name;
-      pickupText = window.FlowerOrders.receivingCity(serverOrder.pickup);
-      submittedOrderLabel = serverOrder.orderLabel || "";
+      if (!publicAddon) {
+        name = serverOrder.name;
+        pickupText = window.FlowerOrders.receivingCity(serverOrder.pickup);
+        submittedOrderLabel = serverOrder.orderLabel || "";
+      } else submittedOrderLabel = "";
       const displayItems = orderMode === "addon" ? submittedItems : serverOrder.items;
       const displayCount = orderMode === "addon" ? totalItems : serverOrder.itemCount;
       const serverAddedTotal = Number(result.addedTotal ?? result.total);
       if (!Number.isFinite(serverAddedTotal)) throw new Error("Не получена сумма отправки.");
       const confirmedTotalPrice = orderMode === "addon" ? serverAddedTotal : serverOrder.total;
-      const confirmedOrderTotal = serverOrder.total;
-      saveOrderSnapshot({
+      const confirmedOrderTotal = publicAddon ? null : serverOrder.total;
+      if (!publicAddon) saveOrderSnapshot({
         orderId, phone, clientRequestId, seasonId:result.seasonId,
         chatToken:result.chatToken, serverOrder,
       });
 
       lastOrderId = orderId;
-      lastAddonReceiptForChat = orderMode === "addon"
+      lastAddonReceiptForChat = orderMode === "addon" && !publicAddon
         ? {orderId, requestId:clientRequestId, items:orderPayload.items.map(item=>({...item}))}
         : null;
       const today = orderMode === "addon" ? new Date() : new Date(serverOrder.createdAt);
@@ -3776,6 +3789,7 @@ document.body.appendChild(blocker);
           items: displayItems,
           ...(lastAddonReceiptForChat ? {addonItems:lastAddonReceiptForChat.items} : {}),
           requestId:clientRequestId,
+          ...(publicAddon ? {phoneAddon:true,clientFields:{name,phone,pickup:pickupText}} : {}),
           orderLabel:submittedOrderLabel,
         }),
       );
@@ -3811,6 +3825,7 @@ document.body.appendChild(blocker);
         document.getElementById("savedSheetActions").hidden = true;
         document.querySelector(".sheet-message").style.display = "block";
         document.querySelector(".sheet-buttons").style.display = "flex";
+        setPhoneAddonReceiptUI_(publicAddon);
 
         document.body.style.overflow = "hidden";
 
@@ -3820,6 +3835,7 @@ document.body.appendChild(blocker);
           console.warn("Не удалось показать цветочный салют", error);
         }
         
+        if (publicAddon) return; // Уже отправлено продавцу, старый чат не открываем.
         const pngToken = ++sheetGenerationToken;
         const savedOrderForPng = savedOrders.find(
           (order) => String(order.orderId) === String(orderId),
@@ -3933,12 +3949,8 @@ document.getElementById("createOrderBtn").onclick = async () => {
 
   try {
     const proofs = window.FlowerOrders.proofs(savedOrders);
-    // Проверка нужна перед обращением к данным прежних заказов.
-    // Без прежних заказов её выполнит submitOrder непосредственно перед записью.
-    if (proofs.length) await checkFreshOrderAvailability();
-    // Номер телефона сам по себе не даёт права читать чужие заказы.
-    const data = proofs.length ? await window.FlowerOrders.post("order_lookup", {phone,orders:proofs}, {timeoutMs:30000})
-      : {success:true,found:false,lookupVersion:CATALOG_CLIENT_LOOKUP_VERSION,orders:[]};
+    // Поиск по телефону всегда доступен, полные карточки только по ключу.
+    const data = await window.FlowerOrders.post("order_lookup", {phone,orders:proofs,phoneAddonLookup:true}, {timeoutMs:30000});
 
     if (isSeasonClosedResponse(data)) {
       showCatalogSeasonClosed(true);
@@ -3957,9 +3969,13 @@ document.getElementById("createOrderBtn").onclick = async () => {
       throw versionError;
     }
 
-    if (data.found === true) {
-      if (!Array.isArray(data.orders) || !data.orders.length ||
-          !Number.isSafeInteger(data.orderCount) || normalizeComparablePhone(data.phone)!==normalizeComparablePhone(phone))
+    if (data.phoneAddonEnabled !== true || !Array.isArray(data.addonCandidates)) {
+      const error = new Error('Сначала обновите сервер заказов.');
+      error.code = 'CLIENT_LOOKUP_VERSION_MISMATCH'; throw error;
+    }
+    if (data.found === true || data.addonCandidates.length) {
+      if (!Array.isArray(data.orders) || (data.found === true && (!data.orders.length ||
+          !Number.isSafeInteger(data.orderCount) || normalizeComparablePhone(data.phone)!==normalizeComparablePhone(phone))))
         throw new Error("Не получены сохранённые заказы.");
       let confirmed = savedOrders;
       for (const entry of data.orders) {
@@ -3970,13 +3986,17 @@ document.getElementById("createOrderBtn").onclick = async () => {
       replaceOnlineSavedOrders(confirmed);
       orderSending = false;
 
-      foundClient = data;
-
+      foundClient = {...data,name:nameInput.value.trim(),phone,pickup:getReceivingText()};
       clientOrders = data.orders.map(entry => ({
         ...entry, totalQty:entry.order.itemCount, issued:entry.order.issued,
       }));
+      for (const candidate of data.addonCandidates) {
+        if (!window.FlowerOrders.isOrderId(candidate?.orderId) || candidate.issued !== false ||
+            clientOrders.some(entry=>entry.orderId===candidate.orderId)) continue;
+        clientOrders.push({orderId:candidate.orderId,title:String(candidate.title||'Заказ'),issued:false,phoneAddon:true});
+      }
       updateAddonOrderAvailability_();
-      const city = window.FlowerOrders.receivingCity(data.pickup);
+      const city = window.FlowerOrders.receivingCity(foundClient.pickup);
 
       document.getElementById("clientFoundInfo").innerHTML = `
 
@@ -3984,12 +4004,12 @@ document.getElementById("createOrderBtn").onclick = async () => {
 
   <div class="client-row">
   <span class="client-icon person-icon"></span>
-  <span>${escapeHtml(data.name)}</span>
+  <span>${escapeHtml(foundClient.name)}</span>
 </div>
 
 <div class="client-row">
   <span class="client-icon phone-icon"></span>
-  <span>${escapeHtml(formatPhone(data.phone))}</span>
+  <span>${escapeHtml(formatPhone(foundClient.phone))}</span>
 </div>
 
 ${city ? `<div class="client-row">
@@ -4004,7 +4024,7 @@ ${city ? `<div class="client-row">
   ></span>
 
    Предыдущих заказов:
-  ${data.orderCount}
+  ${clientOrders.length}
 
 </div>
 
@@ -4170,7 +4190,25 @@ async function shareOrderCardToMax_() {
   }
 }
 
+function setPhoneAddonReceiptUI_(active) {
+  phoneAddonReceiptVisible = Boolean(active);
+  const button = document.getElementById('saveBtn');
+  const label = button.querySelector('span');
+  if (label) label.textContent = active ? 'Готово' : 'Отправить заказ';
+  const notice = document.querySelector('.sheet-message');
+  notice.querySelector('strong').textContent = active ? 'Дозаказ отправлен 🌷' : 'Заказ сформирован 🌷';
+  notice.querySelector('p:not(.sheet-contact)').textContent = active
+    ? 'Добавленные сорта записаны и отправлены продавцу в чат. Для просмотра старой переписки восстановите доступ к заказу.'
+    : 'Пожалуйста, отправьте карточку заказа продавцу.';
+}
 document.getElementById("saveBtn").onclick = async () => {
+  if (phoneAddonReceiptVisible) {
+    try { localStorage.removeItem(PENDING_SHEET_KEY); } catch { /* No new write. */ }
+    setPhoneAddonReceiptUI_(false);
+    ++sheetGenerationToken; generatedFile = null;
+    sheetModal.style.display = 'none'; unlockBody();
+    updateCart(); return;
+  }
   if (orderShareInProgress) return;
   if (typeof openOrderShareChooser_ === "function") {
     openOrderShareChooser_(lastOrderId);
@@ -4487,6 +4525,7 @@ let lastOrderId = "";
 // Подтверждённая квитанция дозаказа для явной отправки в чат.
 let lastAddonReceiptForChat = null;
 let savedSheetMode = false;
+let phoneAddonReceiptVisible = false;
 let sheetGenerationToken = 0;
 const sheetPngCache = new Map();
 const SHEET_PNG_CACHE_LIMIT = 10;
@@ -6036,7 +6075,7 @@ function showToast(text) {
 
 function getAddonEligibleOrders_() {
   return clientOrders.filter((order) => order && order.issued === false &&
-    (!ONLINE_ORDERS || window.FlowerOrders.proof(savedOrders.find(entry=>entry.orderId===order.orderId))));
+    (!ONLINE_ORDERS || order.phoneAddon === true || window.FlowerOrders.proof(savedOrders.find(entry=>entry.orderId===order.orderId))));
 }
 
 function updateAddonOrderAvailability_() {
@@ -6133,9 +6172,7 @@ function showOrderSelectModal() {
 
         <div>${escapeHtml(title)}${escapeHtml(orderIdText)}</div>
 
-        <div class="order-select-qty">
-          ${order.totalQty} шт.
-        </div>
+        ${order.phoneAddon ? '' : `<div class="order-select-qty">${Number(order.totalQty)||0} шт.</div>`}
 
       </div>
 
@@ -6216,7 +6253,10 @@ if (ONLINE_ORDERS && pendingSheetData) {
   // Восстанавливаем только незавершённую отправку уже сохранённого заказа.
   // Обновление страницы не отменяет обязательный выбор канала.
   const owner = savedOrders.find(order => order.orderId === pendingSheetData.orderId);
-  if (!window.FlowerOrders.proof(owner) || !owner.requestIds?.includes(pendingSheetData.requestId) ||
+  const publicReceipt = pendingSheetData.phoneAddon === true && pendingSheetData.mode === 'addon' &&
+    window.FlowerOrders.isOrderId(pendingSheetData.orderId) && pendingSheetData.clientFields &&
+    typeof pendingSheetData.requestId === 'string';
+  if ((!publicReceipt && (!window.FlowerOrders.proof(owner) || !owner.requestIds?.includes(pendingSheetData.requestId))) ||
       !Array.isArray(pendingSheetData.items)) {
     pendingSheetData = null;
     localStorage.removeItem(PENDING_SHEET_KEY);
@@ -6232,8 +6272,9 @@ if (pendingSheetData) {
   document.getElementById("sheetDate").textContent = data.date;
 
   const restoredOrderForPng = savedOrders.find(order => order.orderId === data.orderId);
-  document.getElementById("sheetClient").innerHTML = restoredOrderForPng
-    ? sheetClientMarkup(restoredOrderForPng.name, restoredOrderForPng.phone, restoredOrderForPng.pickup)
+  document.getElementById("sheetClient").innerHTML = data.phoneAddon === true
+    ? sheetClientMarkup(data.clientFields.name,data.clientFields.phone,data.clientFields.pickup)
+    : restoredOrderForPng ? sheetClientMarkup(restoredOrderForPng.name, restoredOrderForPng.phone, restoredOrderForPng.pickup)
     : data.client;
   document.getElementById("sheetOrderLabel").textContent = data.orderLabel || "";
   document.getElementById("sheetSyncState").hidden = true;
@@ -6243,7 +6284,7 @@ if (pendingSheetData) {
     addedTotal: Number.isFinite(Number(data.addedTotal))
       ? Number(data.addedTotal)
       : Number(String(data.total || "").replace(/\D/g, "")) || 0,
-    orderTotal: data.orderTotal,
+    orderTotal: data.phoneAddon === true ? null : data.orderTotal,
   });
 
   const receiptItems = Array.isArray(data.items) ? data.items : [];
@@ -6263,8 +6304,9 @@ if (pendingSheetData) {
   document.getElementById("saveBtn").style.display = "flex";
 
   generatedFile = null;
+  setPhoneAddonReceiptUI_(data.phoneAddon === true);
   const pngToken = ++sheetGenerationToken;
-  createSheetPngFile({
+  if (data.phoneAddon !== true) createSheetPngFile({
     orderId: data.orderId || "order",
     cacheKey: getSavedOrderPngCacheKey(restoredOrderForPng) + "|receipt:" + data.requestId,
     token: pngToken,

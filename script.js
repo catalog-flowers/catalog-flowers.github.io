@@ -6624,8 +6624,10 @@ document.addEventListener("click", (e) => {
        sending.inFlightMessageId===message.clientMessageId){
       sending.inFlightMessageId=null;sending.sendAttempt=(sending.sendAttempt||0)+1;
       sending.busy=false;sending.retryDelay=0;chatOutbox.delete(id);
+      current.pushWelcomeAfterSend=true;
       configureComposer(current);scheduleChatPolling(current);
       if(readPendingChat(id))queueChatDrain(current,0);
+      void maybeShowChatPush(current);
     }
     if(current.historyVerified)saveConfirmedHistory(current.access,{summary:{isActive:true},messages:rows});
     if(message.sender!=='client'&&!message.readByClient&&(!previous||event.action==='update')){
@@ -7250,7 +7252,8 @@ document.addEventListener("click", (e) => {
     releaseAttachmentViews(session);
     const current={access,receiptPending,addonReceipt,busy:false,loading:false,active:order.chatActive===true,canCompose:!receiptPending,historyVerified:false,
       pollFailures:0,historyEpoch:0,lastActivityAt:Date.now(),warning:false,attachments:false,file:null,
-      hasHistory:false,remaining:0};
+      hasHistory:false,remaining:0,
+      pushWelcomeNeedsFirstMessage:order.contactChannel==='max'&&!order.chatActive&&!receiptPending};
     session=current;input.value='';fileInput.value='';messagesEl.replaceChildren();
     $('orderChatFilePreview').hidden=true;$('orderChatMaxWarning').hidden=true;
     updateChatHeader(order);
@@ -7283,9 +7286,8 @@ document.addEventListener("click", (e) => {
   }
   // Возврат из карточки — только чтение; явный выбор вызывается из кнопки.
   window.openOrderChat_=orderId=>openChat(orderId,false);
-  // Botanical Push Welcome 1.0: one invitation per browser installation.
+  // Botanical Push Welcome 1.2: invitation only inside a verified active chat.
   // The actual Web Push transport is unchanged; permission requires a click.
-  const pushButton=$('flowerChatPushButton');
   const pushPrompt=$('flowerChatPushPrompt');
   const pushEnable=$('flowerChatPushEnable');
   const pushLater=$('flowerChatPushLater');
@@ -7355,35 +7357,51 @@ document.addEventListener("click", (e) => {
       }
       assertSuccess(await api.post('chat_push_subscribe',{orders,subscription:subscription.toJSON()}));
       pushSubscribedOrders=orderList;
-      if(pushButton)pushButton.textContent='Уведомления подключены';
       return true;
     })().finally(()=>{pushRegistration=null;});
     return pushRegistration;
   }
   async function prepareChatPush() {
-    if(!pushButton||!savedOrders.length||!chatPushSupported())return false;
-    if(Notification.permission==='denied'){pushButton.hidden=true;return false;}
+    if(!savedOrders.length||!chatPushSupported()||Notification.permission==='denied')return false;
     if(!await getChatPushKey())return false;
-    if(Notification.permission==='denied'){pushButton.hidden=true;return false;}
-    pushButton.hidden=false;
+    if(Notification.permission==='denied')return false;
     if(Notification.permission==='granted')void registerChatPush().catch(()=>{});
     return true;
   }
+  function chatPushWelcomeReady(current){
+    const owner=getOrder(current.access.orderId);
+    return session===current&&owner?.chatToken===current.access.chatToken&&owner.syncState!=='unavailable'&&
+      current.active&&current.historyVerified&&!current.receiptPending&&!current.warning&&!current.initialWaiting&&
+      !current.busy&&!current.preparingFile&&!current.file&&!input.value.trim()&&!readPendingChat(current.access.orderId)&&
+      (!current.pushWelcomeNeedsFirstMessage||current.pushWelcomeAfterSend)&&
+      Boolean(current.initialHistory?.length)&&!document.hidden&&visible(chatModal)&&
+      !visible($('orderChatAttachmentViewer'))&&chatPushSupported();
+  }
   async function maybeShowChatPush(current){
-    // Never open from a cached/inactive chat, receipt, or unrelated session.
-    if(session!==current||!current.active||!current.historyVerified||current.receiptPending||
-       current.warning||document.hidden||!visible(chatModal)||!chatPushSupported()||
-       current.pushWelcomeChecked)return;
-    current.pushWelcomeChecked=true;
-    if(!await prepareChatPush())return;
-    if(session!==current||!current.active||!current.historyVerified||current.receiptPending||
-       current.warning||document.hidden||!visible(chatModal)||Notification.permission!=='default'||
-       pushInvitationDismissed()||!pushPrompt||typeof pushPrompt.showModal!=='function'||
-       pushPrompt.open||visible($('orderChatAttachmentViewer'))||document.activeElement===input)return;
-    pushPromptSession=current;
-    setPushNotice();
-    if(pushEnable){pushEnable.disabled=pushPromptBusy;pushEnable.textContent=pushPromptBusy?'Подключаем…':'Включить уведомления';}
-    try{pushPrompt.showModal();}catch{pushPromptSession=null;}
+    if(!current||current.pushWelcomeChecked||current.pushWelcomePending||!chatPushWelcomeReady(current))return;
+    if(Notification.permission==='denied'||(Notification.permission==='default'&&pushInvitationDismissed())){
+      current.pushWelcomeChecked=true;return;
+    }
+    // Do not steal focus while writing. After confirmed send, the empty
+    // composer may be blurred to close the mobile keyboard before the dialog.
+    if(document.activeElement===input&&!current.pushWelcomeAfterSend)return;
+    current.pushWelcomePending=true;
+    try{
+      if(!await prepareChatPush())return;
+      if(!chatPushWelcomeReady(current))return;
+      if(Notification.permission!=='default'||pushInvitationDismissed()){
+        current.pushWelcomeChecked=true;return;
+      }
+      if(!pushPrompt||typeof pushPrompt.showModal!=='function'||pushPrompt.open)return;
+      if(document.activeElement===input){
+        if(!current.pushWelcomeAfterSend)return;
+        input.blur();
+      }
+      pushPromptSession=current;
+      setPushNotice();
+      if(pushEnable){pushEnable.disabled=pushPromptBusy;pushEnable.textContent=pushPromptBusy?'Подключаем…':'Включить уведомления';}
+      try{pushPrompt.showModal();current.pushWelcomeChecked=true;}catch{pushPromptSession=null;}
+    }finally{current.pushWelcomePending=false;}
   }
   async function enableChatPush(fromPrompt=false){
     if(pushPromptBusy||!chatPushSupported()||!pushPublicKey)return;
@@ -7391,7 +7409,6 @@ document.addEventListener("click", (e) => {
     const showing=()=>fromPrompt&&pushPrompt?.open&&pushPromptSession===originatingSession;
     pushPromptBusy=true;
     if(pushEnable){pushEnable.disabled=true;pushEnable.textContent='Подключаем…';}
-    if(pushButton)pushButton.disabled=true;
     setPushNotice();
     try{
       // Do not await config or network before this call: Safari requires
@@ -7403,7 +7420,7 @@ document.addEventListener("click", (e) => {
         if(showing())closeChatPushPrompt();
         showToast('Уведомления подключены');
       }else if(permission==='denied'){
-        rememberPushDismissal();if(pushButton)pushButton.hidden=true;
+        rememberPushDismissal();
         if(showing())closeChatPushPrompt();
         showToast('Уведомления запрещены в настройках устройства.');
       }else{
@@ -7415,10 +7432,8 @@ document.addEventListener("click", (e) => {
     }finally{
       pushPromptBusy=false;
       if(pushEnable){pushEnable.disabled=false;pushEnable.textContent='Включить уведомления';}
-      if(pushButton)pushButton.disabled=false;
     }
   }
-  pushButton?.addEventListener('click',()=>void enableChatPush());
   pushEnable?.addEventListener('click',()=>void enableChatPush(true));
   pushLater?.addEventListener('click',dismissChatPushPrompt);
   pushPrompt?.addEventListener('cancel',event=>{event.preventDefault();dismissChatPushPrompt();});
@@ -7428,8 +7443,9 @@ document.addEventListener("click", (e) => {
     if(event.key==='Escape'||event.key==='Tab')event.stopPropagation();
   });
   const savedModal=$('savedOrdersModal');
-  if(pushButton&&savedModal&&typeof MutationObserver==='function'){
-    new MutationObserver(()=>{if(visible(savedModal))void prepareChatPush();})
+  if(savedModal&&typeof MutationObserver==='function'){
+    // Preserve silent registration for already granted permission; never invite from the list.
+    new MutationObserver(()=>{if(visible(savedModal)&&chatPushSupported()&&Notification.permission==='granted')void prepareChatPush();})
       .observe(savedModal,{attributes:true,attributeFilter:['style','aria-hidden','hidden']});
   }
   const pushOrderId=typeof window.location==='object'?new URLSearchParams(window.location.search).get('chat'):null;
@@ -7742,6 +7758,7 @@ document.addEventListener("click", (e) => {
       configureComposer(current);
       queueChatDrain(current,0);
       void markChatRead(current);
+      void maybeShowChatPush(current);
     },SELLER_DELAY);
   }
   function renderHistory(current,messages,preview=false) {
@@ -8078,7 +8095,7 @@ document.addEventListener("click", (e) => {
             void api.post('chat_send',{...pending,...current.access}).catch(()=>{});
           if(current.sendAttempt!==attempt)return;
           removePendingChat(id,pending.clientMessageId);
-          current.retryDelay=0;
+          current.retryDelay=0;current.pushWelcomeAfterSend=true;
           if(!applyRealtimeMessage(id,textEvent(message))&&current.historyVerified){
             const rows=window.FlowerPocketBase.mergeMessages(current.initialHistory||[],[message]);
             current.initialHistory=rows;
@@ -8095,6 +8112,7 @@ document.addEventListener("click", (e) => {
       removePendingChat(current.access.orderId,pending.clientMessageId);
       current.retryDelay=0;
       if (session===current) {
+        if(result.summary.isActive===true)current.pushWelcomeAfterSend=true;
         await acceptHistory(current,result);
       } else {
         updateOrder(current.access,result);
@@ -8115,6 +8133,7 @@ document.addEventListener("click", (e) => {
         if(session===current){
           if(current.historyVerified&&getOrder(current.access.orderId)?.syncState!=='unavailable')renderHistory(current,current.initialHistory||[]);
           configureComposer(current);scheduleChatPolling(current);
+          void maybeShowChatPush(current);
         }
         const next=session?.access.orderId===id&&session.access.chatToken===current.access.chatToken?session:current;
         if(!permanent)queueChatDrain(next,retryDelay);
@@ -8148,6 +8167,7 @@ document.addEventListener("click", (e) => {
     noteChatActivity();
     if(session?.preparingFile)configureComposer(session);
   });
+  input.addEventListener('blur',()=>{if(session)void maybeShowChatPush(session);});
   function resume() {
     syncRealtimeWatches();
     if (document.hidden) {stopChatPolling();clearTimeout(realtimeTimer);realtimeTimer=null;realtimeDirty.clear();return;}

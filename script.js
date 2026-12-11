@@ -8702,82 +8702,166 @@ document.addEventListener("click", (e) => {
   else initCrystalTouch();
 })();
 
-/* Botanical Modal Fit: visual viewport, без сети и фоновых таймеров. */
+/* Botanical Smart Viewport 1.0 — replaces Botanical Modal Fit JS.
+   No requests, polling, dependencies or global scrollIntoView for forms. */
 (() => {
-  const modal = document.getElementById('checkoutModal');
-  const box = modal?.querySelector('.checkout-box');
+  'use strict';
+  const root = document.documentElement, body = document.body;
   const vv = window.visualViewport;
-  if (!modal || !box || !vv) return;
-  let frame = 0;
-  let restingHeight = vv.height;
-  let restingWidth = window.innerWidth;
-  const visible = () => !modal.hidden && getComputedStyle(modal).display !== 'none';
-  const editing = () => {
-    const el = document.activeElement;
-    return el && box.contains(el) && el.matches('input:not([type="radio"]):not([type="checkbox"]):not([type="hidden"]), textarea');
-  };
-  const reset = () => {
-    modal.classList.remove('flower-keyboard-fit');
-    modal.style.removeProperty('--flower-checkout-vv-top');
-    modal.style.removeProperty('--flower-checkout-vv-height');
-  };
-  const setVar = (key, value) => {
-    if (modal.style.getPropertyValue(key) !== value) modal.style.setProperty(key, value);
-  };
+  const ids = ['cartModal','checkoutModal','clientModal','orderSelectModal','orderLabelModal',
+    'savedOrdersModal','sheetModal','popup','shareChannelModal','orderChatModal',
+    'restoreOrderModal','orderChatAttachmentViewer','clearCartDialog','flowerDataDialog','flowerChatPushPrompt'];
+  const modals = ids.map(id => document.getElementById(id)).filter(Boolean);
+  const chat = document.getElementById('orderChatModal');
+  const messages = document.getElementById('orderChatMessages');
+  const coarse = () => matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+  const visible = el => !!el && el.isConnected && !el.hidden &&
+    !el.closest('[hidden]') && (el.tagName !== 'DIALOG' || el.open) && el.getClientRects().length > 0;
+  const editable = el => el instanceof HTMLElement && !el.matches(':disabled,[readonly]') &&
+    (el.isContentEditable || el.matches('textarea,input:not([type]),input[type=text],input[type=search],input[type=tel],input[type=password],input[type=email],input[type=url],input[type=number]')) && visible(el) && getComputedStyle(el).visibility!=='hidden';
+  let frame = 0, lock = null, activeFit = null, keyboard = false;
+  let baseline = vv?.height || innerHeight, baselineWidth = innerWidth;
+  let lastGeometry = '', lastField = null, lastModal = null;
+  let touch = null;
+  const set = (el,key,val) => { if(el.style.getPropertyValue(key)!==val) el.style.setProperty(key,val); };
+  function freeze() {
+    if (lock) return;
+    lock = {x:scrollX,y:scrollY};
+    set(root,'--botanical-locked-top',`${-lock.y}px`);
+    set(root,'--botanical-locked-left',`${-lock.x}px`);
+    root.classList.add('botanical-scroll-lock');
+    document.addEventListener('touchstart',startTouch,{passive:true,capture:true});
+    document.addEventListener('touchmove',moveTouch,{passive:false,capture:true});
+    document.addEventListener('touchend',endTouch,{passive:true,capture:true});
+    document.addEventListener('touchcancel',endTouch,{passive:true,capture:true});
+  }
+  function thaw() {
+    if (!lock) return;
+    const pos = lock; lock = null;
+    document.removeEventListener('touchstart',startTouch,true);
+    document.removeEventListener('touchmove',moveTouch,true);
+    document.removeEventListener('touchend',endTouch,true);
+    document.removeEventListener('touchcancel',endTouch,true);
+    endTouch();
+    root.classList.remove('botanical-scroll-lock');
+    root.style.removeProperty('--botanical-locked-top');
+    root.style.removeProperty('--botanical-locked-left');
+    // Force layout before restoration; do not override existing app navigation later.
+    void body.offsetHeight;
+    window.scrollTo({left:pos.x,top:pos.y,behavior:'instant'});
+  }
+  function topModal(list) {
+    const native = list.filter(el=>el.tagName==='DIALOG');
+    if(native.length) return native.at(-1);
+    return list.reduce((top,el)=>{
+      if(!top||top.contains(el))return el;
+      if(el.contains(top))return top;
+      return (Number(getComputedStyle(el).zIndex)||0)>=(Number(getComputedStyle(top).zIndex)||0)?el:top;
+    },null);
+  }
+  function scrollContainer(el, boundary) {
+    for (let p = el.parentElement; p && boundary.contains(p); p=p.parentElement) {
+      if (/(auto|scroll)/.test(getComputedStyle(p).overflowY) && p.scrollHeight > p.clientHeight+1) return p;
+      if (p===boundary) break;
+    }
+    return null;
+  }
+  function revealField(field, modal) {
+    const scroller = scrollContainer(field,modal);
+    if (!scroller) return;
+    const r=field.getBoundingClientRect(), b=scroller.getBoundingClientRect();
+    const top=b.top+scroller.clientTop, bottom=top+scroller.clientHeight;
+    if(r.bottom>bottom-10)scroller.scrollTop+=r.bottom-bottom+10;
+    else if(r.top<top+10)scroller.scrollTop-=top+10-r.top;
+  }
+  function resetFit() {
+    if(!activeFit)return;
+    activeFit.classList.remove('botanical-viewport-fit'); activeFit=null;
+  }
   function update() {
-    frame = 0;
-    const unzoomed = Math.abs(vv.scale - 1) < 0.02;
-    if (unzoomed && Math.abs(window.innerWidth - restingWidth) > 40) {
-      restingWidth = window.innerWidth;
-      restingHeight = Math.max(vv.height, window.innerHeight);
+    frame=0;
+    if(document.hidden)return;
+    const shown=modals.filter(visible), top=topModal(shown), chatOpen=shown.includes(chat);
+    // Use real visibility, not aria-hidden (some legacy overlays don't update it).
+    if(shown.length&&coarse())freeze();else thaw();
+    let field=document.activeElement;
+    if(field instanceof HTMLElement && field.closest('[role="dialog"],dialog,.saved-orders-modal') && !visible(field))field.blur();
+    field=editable(document.activeElement)?document.activeElement:null;
+    const h=vv?.height||innerHeight, width=vv?.width||innerWidth, offset=vv?.offsetTop||0, left=vv?.offsetLeft||0;
+    const unzoomed=!vv||Math.abs(vv.scale-1)<.025;
+    if(Math.abs(innerWidth-baselineWidth)>40){ baselineWidth=innerWidth; baseline=Math.max(h,innerHeight); }
+    if(!field&&!keyboard&&unzoomed)baseline=h;
+    const loss=Math.max(baseline,innerHeight)-h;
+    const wasKeyboard=keyboard;
+    keyboard=Boolean(coarse()&&unzoomed&&loss>85&&(field||keyboard));
+    if(!keyboard&&!field&&unzoomed)baseline=h;
+    root.classList.toggle('botanical-keyboard-open',keyboard);
+    root.classList.toggle('botanical-chat-open',chatOpen&&keyboard);
+    root.classList.toggle('botanical-keyboard-compact',keyboard&&h<290);
+    // Fit only chat and the modal which owns an actual text field. Search stays a normal scrollable page.
+    const owner=field&&[...modals].reverse().find(el=>el.contains(field)&&shown.includes(el));
+    const target=keyboard&&unzoomed?(owner|| (activeFit&&shown.includes(activeFit)?activeFit:null) || (chatOpen?chat:null)):null;
+    const fit=target&&target.tagName!=='DIALOG'?target:null;
+    const geometry=[fit?.id||'',h,width,offset,left,keyboard].join('|');
+    const changed=geometry!==lastGeometry||field!==lastField||top!==lastModal;
+    if(changed){
+      // Capture BEFORE modifying the grid height. Do not jump to the bottom for a reader of older messages.
+      const stick=chatOpen&&messages&&messages.scrollHeight-messages.scrollTop-messages.clientHeight<100;
+      const oldTop=messages?.scrollTop||0;
+      if(activeFit!==fit){resetFit();activeFit=fit;}
+      if(fit){
+        set(root,'--botanical-vv-top',`${Math.max(0,offset)}px`);
+        set(root,'--botanical-vv-left',`${Math.max(0,left)}px`);
+        set(root,'--botanical-vv-width',`${Math.max(1,width)}px`);
+        set(root,'--botanical-vv-height',`${Math.max(1,h)}px`);
+        fit.classList.add('botanical-viewport-fit');
+      }
+      if(chatOpen&&messages&&(fit===chat||wasKeyboard!==keyboard||lastGeometry.startsWith('orderChatModal|'))){
+        void messages.offsetHeight;
+        messages.scrollTop=stick?messages.scrollHeight:oldTop;
+      }
+      if(keyboard&&field&&fit&&fit!==chat&&fit.contains(field))revealField(field,fit);
+      if(keyboard&&field&&!owner&&!shown.length){
+        const r=field.getBoundingClientRect();
+        const bottom=offset+h;
+        if(r.bottom>bottom-12)window.scrollBy({top:r.bottom-bottom+12,behavior:'instant'});
+        else if(r.top<offset+8)window.scrollBy({top:r.top-offset-8,behavior:'instant'});
+      }
+      lastGeometry=geometry;lastField=field;lastModal=top;
     }
-    if (!visible()) {
-      if (modal.contains(document.activeElement)) document.activeElement.blur();
-      reset();
-      if (unzoomed) restingHeight = Math.max(vv.height, window.innerHeight);
-      return;
-    }
-    if (!unzoomed) { reset(); return; }
-    const inputActive = editing();
-    const wasOpen = modal.classList.contains('flower-keyboard-fit');
-    const heightLost = Math.max(restingHeight, window.innerHeight) - vv.height;
-    if (!(heightLost > 90 && (inputActive || wasOpen))) {
-      reset();
-      if (!inputActive) restingHeight = Math.max(vv.height, window.innerHeight);
-      return;
-    }
-    setVar('--flower-checkout-vv-top', Math.max(0, vv.offsetTop) + 'px');
-    setVar('--flower-checkout-vv-height', Math.max(1, vv.height) + 'px');
-    modal.classList.add('flower-keyboard-fit');
-    if (!inputActive) return;
-    const field = document.activeElement;
-    const a = field.getBoundingClientRect();
-    const b = box.getBoundingClientRect();
-    const top = b.top + box.clientTop;
-    const bottom = top + box.clientHeight;
-    // Прокручиваем только форму, не страницу каталога.
-    if (a.bottom > bottom - 12) box.scrollTop += a.bottom - bottom + 12;
-    else if (a.top < top + 12) box.scrollTop -= top + 12 - a.top;
   }
-  function schedule() {
-    if (!frame) frame = requestAnimationFrame(update);
+  function schedule(){if(!frame)frame=requestAnimationFrame(update);}
+  // Observe only actual overlay state, never message or catalogue mutations.
+  const observer=new MutationObserver(schedule);
+  modals.forEach(el=>observer.observe(el,{attributes:true,attributeFilter:['hidden','open','style','class','aria-hidden']}));
+  document.addEventListener('focusin',schedule);document.addEventListener('focusout',schedule);
+  vv?.addEventListener('resize',schedule,{passive:true});vv?.addEventListener('scroll',schedule,{passive:true});
+  window.addEventListener('resize',schedule,{passive:true});window.addEventListener('pageshow',schedule);
+  document.addEventListener('visibilitychange',schedule);
+  // Legacy iOS: stop a vertical gesture only if no scrollable child of the top modal can consume it.
+  // Never block pinch, horizontal motion, editable fields, selection or native dialog gestures.
+  function startTouch(e){
+    const t=e.touches[0]; touch=e.touches.length===1&&t?{x:t.clientX,y:t.clientY}:null;
   }
-  function viewportChanged() {
-    if (visible() || modal.classList.contains('flower-keyboard-fit')) schedule();
-    else if (Math.abs(vv.scale - 1) < 0.02) {
-      restingWidth = window.innerWidth;
-      restingHeight = Math.max(vv.height, window.innerHeight);
+  function moveTouch(e){
+    if(!lock||!touch||e.touches.length!==1||!e.cancelable)return;
+    const t=e.touches[0], dx=t.clientX-touch.x, dy=t.clientY-touch.y;
+    touch={x:t.clientX,y:t.clientY};
+    if(Math.abs(dy)<Math.abs(dx)||Math.abs(dy)<1)return;
+    const top=lastModal;
+    if(!visible(top)||top.tagName==='DIALOG')return;
+    const target=e.target instanceof Element?e.target:null;
+    if(!target||target.closest('input,textarea,[contenteditable=true]')||window.getSelection()?.toString())return;
+    if(top.contains(target)){
+      for(let p=target;p&&top.contains(p);p=p.parentElement){
+        if(/(auto|scroll)/.test(getComputedStyle(p).overflowY)&&p.scrollHeight>p.clientHeight+1){
+          if(dy>0&&p.scrollTop>1||dy<0&&p.scrollTop+p.clientHeight<p.scrollHeight-1)return;
+        }
+        if(p===top)break;
+      }
     }
+    e.preventDefault();
   }
-  modal.addEventListener('focusin', schedule);
-  modal.addEventListener('focusout', schedule);
-  vv.addEventListener('resize', viewportChanged, {passive:true});
-  vv.addEventListener('scroll', viewportChanged, {passive:true});
-  window.addEventListener('resize', viewportChanged, {passive:true});
-  // Не следим за собственными изменениями CSS-переменных: лишь за сменой display.
-  let shown = visible();
-  new MutationObserver(() => {
-    const next = visible();
-    if (shown !== next) { shown = next; schedule(); }
-  }).observe(modal, {attributes:true, attributeFilter:['style','hidden','class']});
+  function endTouch(){touch=null;}
+  schedule();
 })();

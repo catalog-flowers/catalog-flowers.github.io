@@ -11767,20 +11767,6 @@ body {
     max-height: min(720px, 100%);
   }
 }
-/* На iOS dvh не обязательно меняется при клавиатуре. */
-#checkoutModal.flower-keyboard-fit {
-  --flower-modal-top-safe: 0px;
-  --flower-modal-back-top: 6px;
-  top: var(--flower-checkout-vv-top, 0px);
-  bottom: auto;
-  height: var(--flower-checkout-vv-height, 100dvh);
-  padding-top: 66px;
-  padding-bottom: 8px;
-}
-#checkoutModal.flower-keyboard-fit > .checkout-box {
-  max-height: 100%;
-  scroll-padding: 12px;
-}
 @media (max-height: 400px) {
   #cartModal > .cart-box, #checkoutModal > .checkout-box { max-height: 100%; }
   #cartModal > .cart-box { overflow-y: auto; }
@@ -12040,3 +12026,61 @@ dialog#flowerChatPushPrompt #flowerChatPushLater {
     radial-gradient(ellipse 12% 5% at 95% 3%, #fffaffc4, transparent 100%),
     radial-gradient(ellipse 34% 4% at 76% 100%, #fff8dfc0, transparent 100%);
 }
+
+
+/* Botanical Smart Viewport 1.0 — layout only. Append after Optical Lens 3.2. */
+html.botanical-scroll-lock { overflow:hidden !important; overscroll-behavior:none; }
+html.botanical-scroll-lock body {
+  position:fixed !important;
+  top:var(--botanical-locked-top,0px); left:var(--botanical-locked-left,0px);
+  right:0; width:auto; overflow:hidden !important; overscroll-behavior:none;
+}
+/* Keep actual modal contents scrollable; no global touch-action:none. */
+#orderChatMessages, #checkoutModal > .checkout-box,
+#orderLabelModal > .client-modal-box, #restoreOrderModal > .restore-order-sheet,
+#savedOrdersModal .saved-orders-box, #cartModal .cart-items {
+  overscroll-behavior-y:contain;
+}
+.botanical-viewport-fit {
+  box-sizing:border-box;
+  top:var(--botanical-vv-top,0px) !important;
+  left:var(--botanical-vv-left,0px) !important;
+  right:auto !important; bottom:auto !important;
+  width:var(--botanical-vv-width,100%) !important;
+  height:var(--botanical-vv-height,100dvh) !important;
+  max-height:var(--botanical-vv-height,100dvh) !important;
+  overflow:hidden !important;
+}
+#orderChatModal.botanical-viewport-fit { padding:0; align-items:stretch; }
+#orderChatModal.botanical-viewport-fit > .order-chat-sheet {
+  height:100%; max-height:100%; min-height:0;
+}
+#orderChatModal.botanical-viewport-fit .order-chat-composer {
+  padding-bottom:7px; /* keyboard already accounts for bottom safe area */
+}
+#orderChatModal.botanical-viewport-fit .order-chat-header {
+  padding-top:max(8px,calc(env(safe-area-inset-top,0px) - var(--botanical-vv-top,0px)));
+}
+#checkoutModal.botanical-viewport-fit {
+  --flower-modal-top-safe:0px; --flower-modal-back-top:6px;
+  padding-top:66px; padding-bottom:8px;
+}
+#checkoutModal.botanical-viewport-fit > .checkout-box,
+#orderLabelModal.botanical-viewport-fit > .client-modal-box,
+#restoreOrderModal.botanical-viewport-fit > .restore-order-sheet {
+  min-height:0; max-height:100%; overflow-y:auto; scroll-padding:10px;
+}
+#orderLabelModal.botanical-viewport-fit, #restoreOrderModal.botanical-viewport-fit { padding:8px 12px; }
+/* Compact layout only for a very short visual viewport (e.g. landscape). */
+html.botanical-keyboard-compact #orderChatModal.botanical-viewport-fit .order-chat-header { min-height:46px; padding-block:4px; }
+html.botanical-keyboard-compact #orderChatModal.botanical-viewport-fit .order-chat-privacy { display:none; }
+html.botanical-keyboard-compact #orderChatModal.botanical-viewport-fit .order-chat-composer { padding-block:4px; }
+html.botanical-keyboard-compact #orderChatModal.botanical-viewport-fit .order-chat-file-preview { padding-block:3px; }
+html.botanical-keyboard-compact #orderChatModal.botanical-viewport-fit .order-chat-quota { min-height:0; padding-block:2px; }
+/* The catalog must not shine through the translucent software keyboard.
+   All dialogs remain visible; only the underlying catalogue content is hidden. */
+html.botanical-chat-open .app > :not(#orderChatModal):not(dialog),
+html.botanical-chat-open body > .legal-links,
+html.botanical-chat-open #backToTopBtn,
+html.botanical-chat-open #flowerMiniCart { visibility:hidden; }
+html.botanical-chat-open #orderChatModal { background:var(--flower-surface,#f4f4e9); }

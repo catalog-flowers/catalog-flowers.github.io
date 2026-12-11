@@ -8877,7 +8877,7 @@ document.addEventListener("click", (e) => {
   else initCrystalTouch();
 })();
 
-/* Botanical Smart Viewport 1.2 — Chat Edge-to-Edge — replaces Botanical Modal Fit JS.
+/* Botanical Smart Viewport 1.3 — Chat Bottom Recovery — replaces Botanical Modal Fit JS.
    No requests, polling, dependencies or global scrollIntoView for forms. */
 (() => {
   'use strict';
@@ -8972,7 +8972,7 @@ document.addEventListener("click", (e) => {
     if(!keyboard&&!field&&unzoomed)baseline=h;
     root.classList.toggle('botanical-keyboard-open',keyboard);
     root.classList.toggle('botanical-keyboard-compact',keyboard&&h<290);
-    // Mobile chat uses CSS fixed edges when not editing, never a cached viewport height.
+    // Mobile chat fills the largest current viewport measurement when the keyboard is closed.
     const owner=field&&[...modals].reverse().find(el=>el.contains(field)&&shown.includes(el));
     const fullMobileChat = chatOpen && coarse() && innerWidth <= 480 && unzoomed;
     let target = keyboard&&unzoomed
@@ -8983,7 +8983,10 @@ document.addEventListener("click", (e) => {
     if(fullMobileChat && target===chat && !field)target=null;
     const fit=target&&target.tagName!=='DIALOG'?target:null;
     root.classList.toggle('botanical-chat-open',chatOpen&&keyboard&&(!fullMobileChat||Boolean(field)));
-    const geometry=[fit?.id||'',h,width,offset,left,keyboard,fullMobileChat].join('|');
+    // WebKit can report different fixed/layout/visual viewport heights after dismissal.
+    // Use current measurements only (never an old portrait/keyboard baseline).
+    const fullHeight=fullMobileChat&&!fit?Math.ceil(Math.max(h,innerHeight,root.clientHeight)):0;
+    const geometry=[fit?.id||'',h,width,offset,left,keyboard,fullMobileChat,fullHeight].join('|');
     const changed=geometry!==lastGeometry||field!==lastField||top!==lastModal;
     if(changed){
       // Capture BEFORE modifying the grid height. Do not jump to the bottom for a reader of older messages.
@@ -8992,6 +8995,8 @@ document.addEventListener("click", (e) => {
       if(activeFit!==fit){resetFit();activeFit=fit;}
       chat?.classList.toggle('botanical-chat-edge',fullMobileChat);
       root.classList.toggle('botanical-chat-edge-open',fullMobileChat);
+      if(fullHeight)set(chat,'--botanical-chat-full-height',`${fullHeight}px`);
+      else chat?.style.removeProperty('--botanical-chat-full-height');
       if(fit){
         set(root,'--botanical-vv-top',`${Math.max(0,offset)}px`);
         set(root,'--botanical-vv-left',`${Math.max(0,left)}px`);

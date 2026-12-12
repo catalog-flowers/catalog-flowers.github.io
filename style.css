@@ -242,6 +242,8 @@ body {
   left: 50%;
   top: 40%;
   width: 200px;
+  max-width: 70vw;
+  max-height: 42vh;
   height: auto;
   aspect-ratio: 1 / 1;
   object-fit: contain;
@@ -5502,10 +5504,23 @@ body {
   color: var(--flower-muted);
 }
 
+/* Botanical Splash Guard 1.0 — only the preparation flower.
+   Guard the actual width grammar, not custom-property syntax: unsupported
+   units inside a custom property otherwise invalidate width at computed time. */
 #loadingScreen {
-  --flower-loader-size: min(clamp(152px, 44vw, 230px), 42dvh);
+  --flower-loader-size: 200px;
   --flower-loader-dock-time: 0.52s;
   --flower-loader-dock-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+@supports (width: min(clamp(152px, 44vw, 230px), 42vh)) {
+  #loadingScreen {
+    --flower-loader-size: min(clamp(152px, 44vw, 230px), 42vh);
+  }
+}
+@supports (width: min(clamp(152px, 44vw, 230px), 42dvh)) {
+  #loadingScreen {
+    --flower-loader-size: min(clamp(152px, 44vw, 230px), 42dvh);
+  }
 }
 
 /* Светлый слой сжимается до реальной геометрии шапки одновременно с перелётом. */
@@ -5543,7 +5558,14 @@ body {
 }
 
 #loadingFlower {
-  width: var(--flower-loader-size);
+  width: var(--flower-loader-size, 200px);
+  max-width: 70vw;
+  max-width: min(230px, 70vw);
+  max-height: 42vh;
+  height: auto;
+}
+@supports (height: 42dvh) {
+  #loadingFlower { max-height: 42dvh; }
 }
 
 #loadingFlower.is-breathing {

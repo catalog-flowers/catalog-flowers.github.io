@@ -12093,106 +12093,65 @@ html.botanical-chat-open #flowerMiniCart { visibility:hidden; }
 html.botanical-chat-open #orderChatModal { background:var(--flower-surface,#f4f4e9); }
 
 
-/* Botanical Smart Viewport 1.2 — Chat Edge-to-Edge; phone chat only.
-   No keyboard: fixed viewport edges, no JS-derived height. Keyboard: use existing VisualViewport fit.
-   The system safe area is padded exactly once and shares the opaque chat background. */
-html.botanical-chat-edge-open {
-  background:var(--flower-surface,#f4f4e9);
-}
-#orderChatModal.botanical-chat-edge {
-  padding:0;
-  align-items:stretch;
-  background:var(--flower-surface,#f4f4e9);
-  -webkit-backdrop-filter:none;
-  backdrop-filter:none;
-}
-#orderChatModal.botanical-chat-edge:not(.botanical-viewport-fit) {
-  inset:0 !important;
-  width:auto !important;
-  height:auto !important;
-  max-height:none !important;
-  overflow:hidden;
-}
-#orderChatModal.botanical-chat-edge > .order-chat-sheet {
-  width:100%; max-width:none;
-  height:100%; max-height:100%; min-height:0;
-  margin:0; border-radius:0;
-}
-#orderChatModal.botanical-chat-edge:not(.botanical-viewport-fit) > .order-chat-sheet {
-  height:auto; max-height:none;
-  align-self:stretch;
-}
-#orderChatModal.botanical-chat-edge:not(.botanical-viewport-fit) .order-chat-composer {
-  padding-bottom:max(7px,env(safe-area-inset-bottom,0px));
-}
-#orderChatModal.botanical-chat-edge.botanical-viewport-fit .order-chat-composer {
-  padding-bottom:7px;
-}
-html.botanical-keyboard-compact.botanical-keyboard-open #orderChatModal.botanical-chat-edge.botanical-viewport-fit .order-chat-composer {
-  padding-block:4px;
-}
-
-
-/* Botanical Smart Viewport 1.3 — Chat Bottom Recovery.
-   Explicit height repairs a shortened fixed containing viewport in iOS PWA.
-   Keyboard fit stays independent. Never add safe area to the overlay height. */
-#orderChatModal.botanical-chat-edge:not(.botanical-viewport-fit) {
-  top:0 !important; bottom:auto !important;
-  height:max(100%,100dvh,var(--botanical-chat-full-height,0px)) !important;
-  max-height:none !important;
-}
-#orderChatModal.botanical-chat-edge:not(.botanical-viewport-fit) > .order-chat-sheet {
-  height:100%; max-height:100%; min-height:0;
-  border-bottom:0;
-}
-/* Before JS runs, give touch phones the same full-height CSS fallback. */
-@media (max-width:480px) and (any-pointer:coarse) {
-  #orderChatModal:not(.botanical-viewport-fit):not(.botanical-chat-edge) {
-    padding:0; align-items:stretch; background:var(--flower-surface,#f4f4e9);
-    top:0; bottom:auto; height:100dvh;
-  }
-  #orderChatModal:not(.botanical-viewport-fit):not(.botanical-chat-edge) > .order-chat-sheet {
-    width:100%; max-width:none; height:100%; max-height:100%; min-height:0;
-    margin:0; border-radius:0; border-bottom:0;
-  }
-  #orderChatModal:not(.botanical-viewport-fit):not(.botanical-chat-edge) .order-chat-composer {
-    padding-bottom:max(7px,env(safe-area-inset-bottom,0px));
-  }
-}
-
-
-/* Botanical Smart Viewport 1.4 — dedicated iPhone Home Screen chat.
-   Keep the root in normal flow; do not clip a large viewport inside fixed body. */
-:root { --botanical-viewport-revision: 1.4; }
-html.botanical-standalone-chat {
+/* Botanical Messenger Layout 2.1 — shared mobile geometry (iOS / Android).
+   The tested default iOS status bar removes the external blank band.
+   No screen.height compensation, no separate keyboard height and no extra footer inset.
+   Legacy modal fit above remains for non-chat forms and larger displays. */
+:root { --botanical-viewport-revision: 2.1; }
+html.botanical-messenger-open {
+  height:100%; min-height:0; scrollbar-gutter:auto;
   background:var(--flower-surface,#fdfcf6) !important;
-  min-height:var(--botanical-standalone-chat-height,100vh);
-  scrollbar-gutter:auto;
 }
-html.botanical-standalone-chat.botanical-scroll-lock body {
-  position:relative !important; inset:auto !important;
-  margin:0; padding:0; width:100%;
-  min-height:var(--botanical-standalone-chat-height,100vh);
-  overflow:visible !important; background:var(--flower-surface,#fdfcf6);
+html.botanical-messenger-open.botanical-scroll-lock body {
+  position:static !important; inset:auto !important;
+  margin:0; padding:0; width:100%; height:100%; min-height:0;
+  overflow:hidden !important; background:var(--flower-surface,#fdfcf6);
 }
-html.botanical-standalone-chat .app { position:static; }
-html.botanical-standalone-chat .app > :not(#orderChatModal):not(dialog),
-html.botanical-standalone-chat body > .legal-links,
-html.botanical-standalone-chat #backToTopBtn,
-html.botanical-standalone-chat #flowerMiniCart { visibility:hidden; }
-html.botanical-standalone-chat #orderChatModal.botanical-chat-edge {
-  position:absolute !important;
-  box-sizing:border-box;
+html.botanical-messenger-open .app { position:static; }
+html.botanical-messenger-open .app > :not(#orderChatModal):not(dialog),
+html.botanical-messenger-open body > .legal-links,
+html.botanical-messenger-open #backToTopBtn,
+html.botanical-messenger-open #flowerMiniCart { visibility:hidden; }
+#orderChatModal.botanical-messenger {
+  position:absolute !important; box-sizing:border-box;
+  top:var(--botanical-messenger-top,0px) !important;
+  left:var(--botanical-messenger-left,0px) !important;
+  right:auto !important; bottom:auto !important;
+  width:var(--botanical-messenger-width,100%) !important;
+  height:var(--botanical-messenger-height,100dvh) !important;
+  max-height:none !important; min-height:0;
+  padding:0; margin:0; align-items:stretch; overflow:hidden;
   background:var(--flower-surface,#fdfcf6);
+  -webkit-backdrop-filter:none; backdrop-filter:none;
 }
-html.botanical-standalone-chat #orderChatModal.botanical-chat-edge:not(.botanical-viewport-fit) {
-  inset:0 0 auto !important; width:100% !important;
-  height:var(--botanical-chat-full-height,100vh) !important;
-  max-height:none !important;
+#orderChatModal.botanical-messenger > .order-chat-sheet {
+  width:100%; max-width:none; height:100%; max-height:100%; min-height:0;
+  margin:0; border:0; border-radius:0; box-shadow:none; animation:none;
+  grid-template-rows:auto auto auto auto minmax(0,1fr) auto auto auto;
 }
-html.botanical-standalone-chat #orderChatModal.botanical-chat-edge > .order-chat-sheet {
-  height:100%; max-height:100%; border:0; box-shadow:none; animation:none;
+#orderChatModal.botanical-messenger .order-chat-header {
+  padding-top:calc(11px + max(0px,calc(env(safe-area-inset-top,0px) - var(--botanical-messenger-offset,0px))));
+  padding-left:max(12px,env(safe-area-inset-left,0px));
+  padding-right:max(12px,env(safe-area-inset-right,0px));
 }
-html.botanical-standalone-chat #orderChatModal.botanical-chat-edge:not(.botanical-viewport-fit) .order-chat-composer {
-  padding-bottom:max(7px,env(safe-area-inset-bottom,0px),calc(var(--botanical-chat-unavailable-bottom,0px) + 7px));
+#orderChatModal.botanical-messenger .order-chat-messages {
+  min-height:0; overflow-y:auto; overscroll-behavior:contain;
+  padding-left:max(13px,env(safe-area-inset-left,0px));
+  padding-right:max(13px,env(safe-area-inset-right,0px));
 }
+#orderChatModal.botanical-messenger .order-chat-composer {
+  padding-bottom:max(7px,env(safe-area-inset-bottom,0px));
+  padding-left:max(12px,env(safe-area-inset-left,0px));
+  padding-right:max(12px,env(safe-area-inset-right,0px));
+}
+html.botanical-keyboard-open #orderChatModal.botanical-messenger .order-chat-composer { padding-bottom:7px; }
+html.botanical-keyboard-open #orderChatModal.botanical-messenger .order-chat-header {
+  padding-top:max(8px,calc(env(safe-area-inset-top,0px) - var(--botanical-messenger-offset,0px)));
+}
+html.botanical-keyboard-compact.botanical-keyboard-open #orderChatModal.botanical-messenger .order-chat-header { min-height:46px; padding-block:4px; }
+html.botanical-keyboard-compact.botanical-keyboard-open #orderChatModal.botanical-messenger .order-chat-privacy { display:none; }
+html.botanical-keyboard-compact.botanical-keyboard-open #orderChatModal.botanical-messenger .order-chat-composer { padding-block:4px; }
+html.botanical-keyboard-compact.botanical-keyboard-open #orderChatModal.botanical-messenger .order-chat-file-preview { padding-block:3px; }
+html.botanical-keyboard-compact.botanical-keyboard-open #orderChatModal.botanical-messenger .order-chat-quota { min-height:0; padding-block:2px; }
+#orderChatModal.botanical-messenger .chat-attachment-viewer { position:absolute; }
+#orderChatModal.botanical-messenger .chat-attachment-viewer-panel { max-height:100%; }

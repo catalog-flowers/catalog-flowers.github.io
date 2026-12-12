@@ -5262,12 +5262,10 @@ function renderSavedOrdersSummary() {
   if (typeof getOrderChatUnreadTotal_ === "function" && !document.hidden &&
       typeof navigator.setAppBadge === "function") {
     try {
-      const controller = navigator.serviceWorker?.controller;
-      if (controller) controller.postMessage({type:"flower-catalog-badge-sync",count:unread});
-      else {
-        const badge = unread ? navigator.setAppBadge(unread) : navigator.clearAppBadge?.();
-        badge?.catch(() => undefined);
-      }
+      navigator.setAppBadge(unread).catch(() => undefined);
+    } catch {}
+    try {
+      navigator.serviceWorker?.controller?.postMessage({type:"flower-catalog-badge-sync",count:unread});
     } catch {}
   }
   banner.hidden = savedOrders.length === 0 && !(ONLINE_ORDERS && readPendingOrderRequest());

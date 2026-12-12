@@ -8167,15 +8167,32 @@ document.addEventListener("click", (e) => {
         const ratio=Math.min(1,1600/Math.max(w,h));w=Math.max(1,Math.round(w*ratio));h=Math.max(1,Math.round(h*ratio));
         const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{alpha:false});
         if(!ctx)throw Error('Не удалось подготовить фото.');
-        let quality=.84;blob=null;
-        for(let i=0;i<10;i++){
-          canvas.width=w;canvas.height=h;ctx.fillStyle='#fff';ctx.fillRect(0,0,w,h);ctx.drawImage(decoded,0,0,w,h);
-          blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',quality));
-          if(blob&&blob.type==='image/webp'&&blob.size<=Math.min(limit,350*1024))break;
-          if(quality>.54)quality-=.08;else{w=Math.max(1,Math.round(w*.84));h=Math.max(1,Math.round(h*.84));}
-        }
-        if(blob?.type!=='image/webp')throw Error('Браузер не поддерживает сжатие фото в WebP.');
-        name=(file.name||'Изображение').replace(/\.[^.]+$/,'')+'.webp';
+        // Botanical Attachment Fix 1.0: Safari may decode WebP but return PNG
+        // when asked to encode it. Keep the actual MIME and fall back to JPEG.
+        const target=Math.min(limit,350*1024);
+        let quality=.84,mime='image/webp',best=null;
+        const encode=async type=>{
+          try{
+            const result=await new Promise(resolve=>canvas.toBlob(resolve,type,quality));
+            return result?.type===type&&result.size>0?result:null;
+          }catch{return null;}
+        };
+        try{
+          for(let i=0;i<10;i++){
+            canvas.width=w;canvas.height=h;ctx.fillStyle='#fff';ctx.fillRect(0,0,w,h);ctx.drawImage(decoded,0,0,w,h);
+            let candidate=await encode(mime);
+            if(!candidate&&mime==='image/webp'){
+              mime='image/jpeg';candidate=await encode(mime);
+            }
+            if(!candidate)break;
+            if(!best||candidate.size<best.size)best=candidate;
+            if(candidate.size<=target)break;
+            if(quality>.54)quality-=.08;else{w=Math.max(1,Math.round(w*.84));h=Math.max(1,Math.round(h*.84));}
+          }
+        }finally{canvas.width=0;canvas.height=0;}
+        if(!best)throw Error('Не удалось сжать фото. Попробуйте выбрать другое фото или скриншот.');
+        blob=best;
+        name=(file.name||'Изображение').replace(/\.[^.]+$/,'')+(blob.type==='image/webp'?'.webp':'.jpg');
       }finally{close();}
     }
     if(!blob||blob.size>limit)throw Error('Размер файла превышает 1 МБ.');

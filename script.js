@@ -7414,19 +7414,27 @@ document.addEventListener("click", (e) => {
   const pushEnable=$('flowerChatPushEnable');
   const pushLater=$('flowerChatPushLater');
   const pushNotice=$('flowerChatPushNotice');
-  const PUSH_DISMISS_KEY='flowerChatPushWelcomeDismissedV1';
+  const PUSH_DISMISS_PREFIX='flowerChatPushWelcomeDismissedV2:';
+  const pushDismissedOrders=new Set();
   let pushPublicKey='',pushSubscribedOrders='',pushRegistration=null,pushConfigRequest=null;
-  let pushDismissed=false,pushPromptSession=null,pushPromptBusy=false;
+  let pushPromptSession=null,pushPromptBusy=false;
   function chatPushSupported(){
     return 'serviceWorker' in navigator&&'Notification' in window&&'PushManager' in window;
   }
-  function pushInvitationDismissed(){
-    try{return pushDismissed||localStorage.getItem(PUSH_DISMISS_KEY)==='1';}
-    catch{return pushDismissed;}
+  function pushDismissalKey(current){
+    const {orderId}=current.access;
+    const createdAt=Date.parse(getOrder(orderId)?.createdAt||'')||0;
+    return PUSH_DISMISS_PREFIX+JSON.stringify([orderId,createdAt]);
   }
-  function rememberPushDismissal(){
-    pushDismissed=true;
-    try{localStorage.setItem(PUSH_DISMISS_KEY,'1');}catch{}
+  function pushInvitationDismissed(current){
+    const key=pushDismissalKey(current);
+    if(pushDismissedOrders.has(key))return true;
+    try{return localStorage.getItem(key)==='1';}catch{return false;}
+  }
+  function rememberPushDismissal(current){
+    const key=pushDismissalKey(current);
+    pushDismissedOrders.add(key);
+    try{localStorage.setItem(key,'1');}catch{}
   }
   function setPushNotice(message=''){
     if(!pushNotice)return;
@@ -7438,7 +7446,8 @@ document.addEventListener("click", (e) => {
     if(pushPrompt?.open)pushPrompt.close();
   }
   function dismissChatPushPrompt(){
-    rememberPushDismissal();closeChatPushPrompt();
+    if(pushPromptSession)rememberPushDismissal(pushPromptSession);
+    closeChatPushPrompt();
   }
   async function getChatPushKey(){
     if(pushPublicKey)return true;
@@ -7501,7 +7510,7 @@ document.addEventListener("click", (e) => {
   }
   async function maybeShowChatPush(current){
     if(!current||current.pushWelcomeChecked||current.pushWelcomePending||!chatPushWelcomeReady(current))return;
-    if(Notification.permission==='denied'||(Notification.permission==='default'&&pushInvitationDismissed())){
+    if(Notification.permission==='denied'||(Notification.permission==='default'&&pushInvitationDismissed(current))){
       current.pushWelcomeChecked=true;return;
     }
     // Do not steal focus while writing. After confirmed send, the empty
@@ -7509,9 +7518,12 @@ document.addEventListener("click", (e) => {
     if(document.activeElement===input&&!current.pushWelcomeAfterSend)return;
     current.pushWelcomePending=true;
     try{
-      if(!await prepareChatPush())return;
+      if(!await getChatPushKey()||!chatPushWelcomeReady(current))return;
+      if(Notification.permission==='granted'&&await registerChatPush().catch(()=>false)){
+        current.pushWelcomeChecked=true;return;
+      }
       if(!chatPushWelcomeReady(current))return;
-      if(Notification.permission!=='default'||pushInvitationDismissed()){
+      if(Notification.permission==='denied'||pushInvitationDismissed(current)){
         current.pushWelcomeChecked=true;return;
       }
       if(!pushPrompt||typeof pushPrompt.showModal!=='function'||pushPrompt.open)return;
@@ -7538,11 +7550,9 @@ document.addEventListener("click", (e) => {
       const permission=Notification.permission==='granted'?'granted':await Notification.requestPermission();
       if(permission==='granted'){
         if(!await registerChatPush())throw new Error('Подписка не подтверждена.');
-        rememberPushDismissal();
         if(showing())closeChatPushPrompt();
         showToast('Уведомления подключены');
       }else if(permission==='denied'){
-        rememberPushDismissal();
         if(showing())closeChatPushPrompt();
         showToast('Уведомления запрещены в настройках устройства.');
       }else{

@@ -6535,6 +6535,25 @@ document.addEventListener("click", (e) => {
       const result=await fastRequest('pending_text',orderId,{});
       return Array.isArray(result?.messages)?result.messages.map(row=>confirmedText(row,orderId)).filter(Boolean):[];
     };
+    // SSE has no replay cursor. Recover the recent scoped texts on reopening,
+    // including texts that have already been archived.
+    stop.recentTexts=async orderId=>{
+      if(stopped||role!=='chat'||!ready||!session||session.until<=Date.now()||
+         !/^(?:#27\d{3,9}|F-\d{4}-\d{6,9})$/.test(orderId))return [];
+      const current=session,controller=new AbortController();
+      const timeout=setTimeout(()=>controller.abort(),2500);
+      try{
+        const query=new URLSearchParams({filter:'order = "'+current.id+'" && kind = "text"',
+          sort:'-sent_at',perPage:'30',skipTotal:'true',fields:'message_key,sender,kind,payload,read_by_client,read_by_seller'});
+        const response=await fetch(origin+'/api/collections/flower_messages/records?'+query,{credentials:'omit',
+          cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',headers:{Authorization:current.token},signal:controller.signal});
+        if(!response.ok||stopped||session!==current)return [];
+        const result=await response.json();
+        if(stopped||session!==current||!Array.isArray(result?.items))return [];
+        return result.items.slice(0,30).reverse().map(record=>readMessage({action:'create',record},orderId))
+          .filter(row=>row?.type==='text');
+      }catch{return [];}finally{clearTimeout(timeout);}
+    };
     return stop;
   }
   window.FlowerPocketBase=Object.freeze({connect,readMessage,mergeMessages,readOrderFacts,readPaymentOrderEvent,readPaymentBundle});
@@ -6730,15 +6749,19 @@ document.addEventListener("click", (e) => {
     return {action:'create',record:{message_key:message.messageId,sender:message.sender,kind:'text',
       payload:message,read_by_client:message.readByClient===true,read_by_seller:message.readBySeller===true}};
   }
-  function pullPendingRealtimeText(current){
+  function pullPendingRealtimeText(current,reopen=false){
     if(session!==current||!current.active||current.warning)return;
     const id=current.access.orderId,watch=realtimeWatches.get(id);
-    if(!watch?.ready||watch.role!=='chat'||watch.access.chatToken!==current.access.chatToken||
-       !watch.stop.pendingTexts||watch.pendingTextsPulled)return;
+    if(!watch?.ready||watch.role!=='chat'||watch.access.chatToken!==current.access.chatToken)return;
+    const recent=reopen&&typeof watch.stop.recentTexts==='function';
+    if(recent?current.recentTextsPulled:!watch.stop.pendingTexts||watch.pendingTextsPulled)return;
+    if(recent)current.recentTextsPulled=true;
     watch.pendingTextsPulled=true;
-    void watch.stop.pendingTexts(id).then(rows=>{
+    const result=recent?watch.stop.recentTexts(id):watch.stop.pendingTexts(id);
+    void result.then(rows=>{
       if(session!==current||realtimeWatches.get(id)!==watch)return;
-      for(const row of rows)applyRealtimeMessage(id,textEvent(row));
+      const seen=recent?new Set((current.initialHistory||[]).map(row=>row.messageId)):null;
+      for(const row of rows)if(!seen?.has(row.messageId))applyRealtimeMessage(id,textEvent(row));
     }).catch(()=>{});
   }
   async function flushRealtime(){
@@ -7403,7 +7426,7 @@ document.addEventListener("click", (e) => {
       configureComposer(current);
       return;
     }
-    pullPendingRealtimeText(current);
+    pullPendingRealtimeText(current,cacheReady);
     if(cacheReady||waitForRealtime){
       // Cached conversation is usable while SSE connects. Its ready event
       // catches up once; if it does not connect, the existing fallback does.

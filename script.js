@@ -3672,7 +3672,7 @@ document.body.appendChild(blocker);
   try {
     if (pendingRequest && !pendingPayload) throw new Error("Не удалось прочитать прежнюю отправку.");
     if (!pendingRequest && orderMode === "normal" && savedOrders.length >= SAVED_ORDERS_LIMIT)
-      throw new Error("Достигнут предел сохранённых заказов. Сохраните личные коды доступа и обратитесь к продавцу.");
+      throw new Error("Достигнут предел сохранённых заказов. Обратитесь к продавцу.");
     orderPayload = pendingPayload ? {...pendingPayload} : window.FlowerOrders.orderPayload({
       name,phone,pickup:pickupText,mode:orderMode,selectedOrderId,
       chatToken:phoneAddon?undefined:selectedProof?.chatToken,phoneAddon,customerOrderProof,orderLabel,items:submittedItems,
@@ -7221,13 +7221,11 @@ document.addEventListener("click", (e) => {
     if ($('flowerDataDialog').open) $('flowerDataDialog').close();
     if (visible($('savedOrdersModal'))) closeSavedOrders();
     $('restoreOrderId').value='';$('restoreOrderPhone').value='+7';
-    $('restoreOrderCode').value='';$('restoreOrderProof').hidden=true;
     $('restoreOrderError').hidden=true;show(restoreModal,true);lockBody();
   }
   function closeRestore(returnToInfo=true) {
     if ($('restoreOrderSubmit').disabled) return;
     show(restoreModal,false);
-    $('restoreOrderCode').value='';
     unlockBody();
     if (returnToInfo) $('flowerDataDialog').showModal();
   }
@@ -7248,31 +7246,16 @@ document.addEventListener("click", (e) => {
       error.textContent='Укажите номер заказа и полный номер телефона.';
       error.hidden=false;return;
     }
-    let chatToken=$('restoreOrderCode').value.trim()||api.proof(getOrder(orderId))?.chatToken||'';
-    const combined=/^([^:|\s]+)[:|\s]+([A-Za-z0-9_-]{43})$/.exec(chatToken);
-    if (combined) {
-      if (api.normalizeOrderId(combined[1])!==orderId) {
-        error.textContent='Проверьте номер и личный код этого заказа.';error.hidden=false;return;
-      }
-      chatToken=combined[2];
-    }
-    if (!chatToken) {
-      // Номер и телефон находят заказ, но не удостоверяют владельца.
-      $('restoreOrderProof').hidden=false;
-      $('restoreOrderCode').focus?.();return;
-    }
-    if (!api.isToken(chatToken)) {
-      $('restoreOrderProof').hidden=false;
-      error.textContent='Проверьте личный код заказа.';
-      error.hidden=false;return;
-    }
+    const existingToken=api.proof(getOrder(orderId))?.chatToken||'';
     if (!getOrder(orderId) && savedOrders.length>=10) {
       error.textContent='Достигнут предел сохранённых заказов. Обратитесь к продавцу.';error.hidden=false;return;
     }
     submit.disabled=true;
     try {
-      const result=belongs(await api.post('chat_recover',{orderId,phone,chatToken}),{orderId,chatToken});
-      if (result.chatToken!==chatToken) throw new Error('Не подтверждён доступ к заказу.');
+      const payload=existingToken?{orderId,phone,chatToken:existingToken}:{orderId,phone};
+      const result=belongs(await api.post('chat_recover',payload),{orderId});
+      const chatToken=result.chatToken;
+      if (!api.isToken(chatToken)||(existingToken&&chatToken!==existingToken)) throw new Error('Не подтверждён доступ к заказу.');
       replaceOnlineSavedOrders(api.mergeOrder(savedOrders,result.order,{chatToken,phone:'+'+phone,summary:result.summary}));
       const serverRows=validatedChatRows(result.messages,{orderId,chatToken});
       if(result.messagesMode==='full')saveConfirmedHistory({orderId,chatToken},{...result,_serverRows:serverRows,

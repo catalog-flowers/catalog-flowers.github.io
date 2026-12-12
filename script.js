@@ -965,7 +965,7 @@ function flowerPhotoFallback(img, original, placeholder) {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') publish();
   });
-  serviceWorker.register('./sw.js?v=20261210-recovery11', { scope: './' }).catch(() => undefined);
+  serviceWorker.register('./sw.js?v=20261212-pushbadge1', { scope: './' }).catch(() => undefined);
 
 
 })();
@@ -5259,6 +5259,17 @@ function renderSavedOrdersSummary() {
     unread ? `${unread} непрочитанных сообщений` : "",
   );
   count.hidden = unread === 0;
+  if (typeof getOrderChatUnreadTotal_ === "function" && !document.hidden &&
+      typeof navigator.setAppBadge === "function") {
+    try {
+      const controller = navigator.serviceWorker?.controller;
+      if (controller) controller.postMessage({type:"flower-catalog-badge-sync",count:unread});
+      else {
+        const badge = unread ? navigator.setAppBadge(unread) : navigator.clearAppBadge?.();
+        badge?.catch(() => undefined);
+      }
+    } catch {}
+  }
   banner.hidden = savedOrders.length === 0 && !(ONLINE_ORDERS && readPendingOrderRequest());
 }
 
@@ -7480,12 +7491,19 @@ document.addEventListener("click", (e) => {
           timer=setTimeout(()=>reject(new Error('Service Worker не готов.')),8000);
         })]);
       }finally{clearTimeout(timer);}
+      const binary=atob((pushPublicKey+'=').replace(/-/g,'+').replace(/_/g,'/'));
+      const applicationServerKey=Uint8Array.from(binary,char=>char.charCodeAt(0));
       let subscription=await worker.pushManager.getSubscription();
-      if(!subscription){
-        const binary=atob((pushPublicKey+'=').replace(/-/g,'+').replace(/_/g,'/'));
-        subscription=await worker.pushManager.subscribe({userVisibleOnly:true,
-          applicationServerKey:Uint8Array.from(binary,char=>char.charCodeAt(0))});
+      const existingKey=subscription?.options?.applicationServerKey;
+      if(existingKey){
+        const existingBytes=new Uint8Array(existingKey);
+        if(existingBytes.length!==applicationServerKey.length||
+            existingBytes.some((value,index)=>value!==applicationServerKey[index])){
+          if(!await subscription.unsubscribe())throw new Error('Старая подписка ещё активна.');
+          subscription=null;
+        }
       }
+      if(!subscription)subscription=await worker.pushManager.subscribe({userVisibleOnly:true,applicationServerKey});
       assertSuccess(await api.post('chat_push_subscribe',{orders,subscription:subscription.toJSON()}));
       pushSubscribedOrders=orderList;
       return true;

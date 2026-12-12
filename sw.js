@@ -12,17 +12,40 @@ let primePromise = null;
 
 const FLOWER_PUSH_SEASON='flowers-2026-2027';
 const isPushOrderId=id=>typeof id==='string'&&/^(?:#27\d{3,9}|F-\d{4}-\d{6,9})$/.test(id);
+const FLOWER_BADGE_URL=new URL('./__flower_catalog_badge__',self.registration.scope).href;
+let flowerBadgePending=Promise.resolve();
+
+function updateFlowerBadge(count,tag) {
+  if(typeof self.navigator?.setAppBadge!=='function')return Promise.resolve();
+  flowerBadgePending=flowerBadgePending.then(async()=>{
+    const cache=await caches.open(OFFLINE_CACHE);
+    const previous=await (await cache.match(FLOWER_BADGE_URL))?.json().catch(()=>null);
+    const oldCount=Math.max(0,Number(previous?.count)||0);
+    const tags=Array.isArray(previous?.tags)?previous.tags:[];
+    if(tag&&tags.includes(tag))return;
+    const value=Math.min(999,tag?oldCount+1:count);
+    if(tag)tags.push(tag);
+    if(value!==oldCount||tag){
+      await cache.put(FLOWER_BADGE_URL,new Response(JSON.stringify({count:value,tags:tags.slice(-48)})));
+    }
+    if(value)await self.navigator.setAppBadge(value);
+    else await self.navigator.clearAppBadge?.();
+  }).catch(()=>undefined);
+  return flowerBadgePending;
+}
+
 self.addEventListener('push', event=>{
   let payload;
   try{payload=event.data?.json();}catch{return;}
   if(payload?.channel!=='flowers'||payload.seasonId!==FLOWER_PUSH_SEASON||
      payload.kind!=='customer-chat'||!isPushOrderId(payload.orderId)||
      typeof payload.tag!=='string'||!payload.tag.startsWith('flowers:'))return;
-  event.waitUntil(self.registration.showNotification(String(payload.title||'Каталог Цветов'),{
+  const notification=self.registration.showNotification(String(payload.title||'Каталог Цветов'),{
     body:String(payload.body||'В заказе есть обновление.'),
     icon:new URL('./flower/pwa-icon-192.png',self.registration.scope).href,
     tag:payload.tag,renotify:false,data:{orderId:payload.orderId},
-  }));
+  });
+  event.waitUntil(Promise.all([notification,updateFlowerBadge(0,payload.tag)]));
 });
 self.addEventListener('notificationclick',event=>{
   const id=event.notification.data?.orderId;
@@ -149,6 +172,11 @@ function primePhotos(urls) {
 self.addEventListener('message', event => {
   const client = event.source?.id;
   if (!client) return;
+  if (event.data?.type === 'flower-catalog-badge-sync') {
+    if (Number.isSafeInteger(event.data.count) && event.data.count>=0)
+      event.waitUntil(updateFlowerBadge(event.data.count));
+    return;
+  }
   if (event.data?.type === 'flower-product-photos' && Array.isArray(event.data.urls)) {
     const urls = [...new Set(event.data.urls.slice(0, 5000).map(publicPhoto).filter(Boolean))];
     allowedByClient.set(client, new Set(urls));

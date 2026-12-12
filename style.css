@@ -12171,3 +12171,54 @@ html.botanical-keyboard-compact.botanical-keyboard-open #orderChatModal.botanica
   /* Avoid a separate translated compositor surface for these fixed backdrops. */
   transform:none !important;
 }
+
+/* Botanical Universal Adaptive 1.0 — compact density, opt-in by viewport geometry.
+   No global scaling, no chat/overlay geometry, no changes to colors or effects. */
+html.botanical-adaptive-compact .header { padding: 10px; gap: 4px; }
+html.botanical-adaptive-compact .header > .logo { font-size: 23px; gap: 8px; letter-spacing: .45px; }
+html.botanical-adaptive-compact .logo-flower,
+html.botanical-adaptive-compact .logo-flower-wrap { width: clamp(42px, 12.5vw, 52px); height: clamp(42px, 12.5vw, 52px); }
+html.botanical-adaptive-compact .header > .cart-card { padding: 10px; }
+html.botanical-adaptive-compact #cartCount { font-size: 20px; }
+html.botanical-adaptive-compact #cartPrice { font-size: 25px; }
+html.botanical-adaptive-compact .cart-top #openCartBtn { font-size: 20px; min-height: 46px; height: 46px; width: clamp(104px, 34vw, 134px); }
+html.botanical-adaptive-compact .cart-divider { margin-block: 7px; }
+html.botanical-adaptive-compact .header #searchInput { font-size: 18px; min-height: 40px; }
+html.botanical-adaptive-compact .header #infoToggle { width: 44px; height: 44px; flex-basis: 44px; }
+html.botanical-adaptive-compact .header .info-lens,
+html.botanical-adaptive-compact .header .info-lens img { width: 44px; height: 44px; }
+html.botanical-adaptive-compact .header .flower-category-toggle { min-height: 36px; font-size: 18px; padding-block: 5px; }
+html.botanical-adaptive-compact #savedOrdersBanner { min-height: 44px; padding-block: 4px; }
+html.botanical-adaptive-compact #savedOrdersBanner .saved-orders-banner-title { font-size: 16px; }
+html.botanical-adaptive-compact #savedOrdersBanner .saved-orders-banner-icon { width: 34px; height: 34px; }
+html.botanical-adaptive-compact #savedOrdersBanner .saved-orders-banner-icon > img { width: 32px; height: 32px; }
+html.botanical-adaptive-compact .catalog .product-info { min-height: 58px; padding-block: 5px; }
+html.botanical-adaptive-compact .catalog .product-title { font-size: 15.5px !important; line-height: 1.2; letter-spacing: .35px; }
+html.botanical-adaptive-compact .catalog .product-title > .flower-product-number { min-height: 30px; font-size: 20px; padding-block: 3px; }
+html.botanical-adaptive-compact .catalog .product > .product-right { padding-bottom: 7px; gap: 4px; }
+html.botanical-adaptive-compact .catalog .product .product-price { font-size: 19px; }
+html.botanical-adaptive-compact .catalog .product .add-btn { font-size: 16px; }
+html.botanical-adaptive-compact .catalog .product .controls .qty { font-size: 15px; }
+html.botanical-adaptive-compact .catalog .product .controls button { font-size: 22px; }
+html.botanical-adaptive-compact #flowerMiniCart { min-height: 58px; padding: 6px 8px 6px 12px; gap: 8px; }
+html.botanical-adaptive-compact #flowerMiniCart .flower-mini-summary { font-size: 18px; }
+html.botanical-adaptive-compact #flowerMiniPrice { font-size: 20px; }
+html.botanical-adaptive-compact #flowerMiniCartButton { font-size: 18px; min-height: 44px; padding: 8px 12px; }
+html.botanical-adaptive-compact #cartModal > .cart-box { padding: 16px; }
+html.botanical-adaptive-compact #cartModal .cart-title { font-size: 24px; }
+html.botanical-adaptive-compact #cartModal .cart-item { padding-block: 9px; gap: 8px; }
+html.botanical-adaptive-compact #cartModal .cart-item-title { font-size: 14.5px; line-height: 1.18; letter-spacing: .1px; }
+html.botanical-adaptive-compact #cartModal .cart-footer { padding: 10px 12px; margin-top: 12px; gap: 10px; }
+html.botanical-adaptive-compact #cartFooterPrice { font-size: 24px; }
+html.botanical-adaptive-compact #cartModal #checkoutBtn { font-size: 16px; width: clamp(118px, 35vw, 140px); height: 48px; min-height: 44px; }
+html.botanical-adaptive-compact #checkoutModal > .checkout-box { padding: 16px; }
+html.botanical-adaptive-compact #checkoutModal .checkout-title { font-size: 22px; }
+html.botanical-adaptive-compact #checkoutModal .checkout-field > input { font-size: 18px; min-height: 46px; padding-block: 9px; }
+html.botanical-adaptive-compact #checkoutModal #createOrderBtn { font-size: 18px; min-height: 46px; height: 48px; }
+@media (max-width: 359px) {
+  html.botanical-adaptive-compact .header > .logo { font-size: 21px; gap: 6px; }
+  html.botanical-adaptive-compact .catalog .product-title { font-size: 15px !important; }
+  html.botanical-adaptive-compact .catalog .product .add-btn { font-size: 15px; letter-spacing: .25px; }
+  html.botanical-adaptive-compact #savedOrdersBanner .saved-orders-banner-title { font-size: 15px; }
+  html.botanical-adaptive-compact #cartModal > .cart-box { padding-inline: 12px; }
+}

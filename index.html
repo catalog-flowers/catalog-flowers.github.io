@@ -15,6 +15,28 @@
     Каталог цветов
   </title>
 
+<script>
+/* Botanical Universal Adaptive 1.0 — choose density before first paint.
+   Re-evaluate only on a material width change (rotation/window resize), not keyboard height changes. */
+(function () {
+  var root = document.documentElement;
+  var lastWidth = 0;
+  var forced = new URLSearchParams(location.search).get('density');
+  function updateDensity() {
+    var w = window.innerWidth || root.clientWidth;
+    if (!w || (lastWidth && Math.abs(w - lastWidth) < 24)) return;
+    lastWidth = w;
+    var touch = navigator.maxTouchPoints > 0 || window.matchMedia('(any-pointer: coarse)').matches;
+    var h = window.innerHeight || root.clientHeight;
+    var compact = touch && w <= 480 && (forced === 'compact' || (forced !== 'classic' && (w <= 379 || (h > 0 && h <= 700))));
+    root.classList.toggle('botanical-adaptive-compact', compact);
+    root.dataset.botanicalDensity = compact ? 'compact' : 'classic';
+  }
+  updateDensity();
+  window.addEventListener('resize', updateDensity, {passive:true});
+})();
+</script>
+
 <!-- Botanical Browser Guard: до загрузки каталога -->
 <script>
 (function () {
@@ -53,7 +75,7 @@
 
   <link
     rel="stylesheet"
-  href="./style.css?v=20261212-messenger21-browserfit10"
+  href="./style.css?v=20261212-messenger21-browserfit10-adaptive10"
   />
 
 

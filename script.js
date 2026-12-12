@@ -8908,6 +8908,24 @@ document.addEventListener("click", (e) => {
   const messages = document.getElementById('orderChatMessages');
   const coarse = () => matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0;
   let messengerChat = false;
+  // Browser overlays: track the visible viewport even without keyboard focus.
+  // Leave native dialogs, installed PWAs and the verified mobile messenger alone.
+  const browserScreens = modals.filter(el => el !== chat && !chat?.contains(el) && el.tagName !== 'DIALOG');
+  const installed = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches;
+  function fitBrowserScreens(shown, h, width, offset, left, unzoomed) {
+    const enabled = phoneLayout() && !installed() && !messengerChat;
+    for (const el of browserScreens) {
+      const on = enabled && shown.includes(el);
+      if (!on) { if (el.classList.contains('botanical-browser-screen')) el.classList.remove('botanical-browser-screen'); continue; }
+      // Do not chase pinch zoom. The existing screen remains stable until scale returns to 1.
+      if (!unzoomed) continue;
+      set(el,'--botanical-browser-top',`${offset}px`);
+      set(el,'--botanical-browser-left',`${left}px`);
+      set(el,'--botanical-browser-width',`${Math.max(1,width)}px`);
+      set(el,'--botanical-browser-height',`${Math.max(1,h)}px`);
+      if (!el.classList.contains('botanical-browser-screen')) el.classList.add('botanical-browser-screen');
+    }
+  }
   // Read-only measurement for diagnostics; never used to enlarge the viewport.
   const probe = document.createElement('div');
   probe.setAttribute('aria-hidden','true');
@@ -9016,6 +9034,7 @@ document.addEventListener("click", (e) => {
     field=editable(document.activeElement)?document.activeElement:null;
     const h=vv?.height||innerHeight, width=vv?.width||innerWidth, offset=vv?.offsetTop||0, left=vv?.offsetLeft||0;
     const unzoomed=!vv||Math.abs(vv.scale-1)<.025;
+    fitBrowserScreens(shown,h,width,offset,left,unzoomed);
     if(Math.abs(innerWidth-baselineWidth)>40){ baselineWidth=innerWidth; baseline=Math.max(h,innerHeight); }
     if(!field&&!keyboard&&unzoomed)baseline=h;
     const loss=Math.max(baseline,innerHeight)-h;
@@ -9119,7 +9138,29 @@ document.addEventListener("click", (e) => {
       chat:rect(chat),sheet:rect(chat?.querySelector('.order-chat-sheet')),composer:rect(document.getElementById('orderChatComposer')),
       input:rect(document.getElementById('orderChatInput'))};
   }
-  window.BotanicalViewport=Object.freeze({snapshot:viewportSnapshot});
+  // Compare in layout coordinates; the browser's own chrome is not part of this box.
+  function modalSnapshot(id) {
+    const el = id ? document.getElementById(id) : topModal(modals.filter(visible));
+    if (!el || !visible(el)) return null;
+    const r=el.getBoundingClientRect(), top=vv?.offsetTop||0, left=vv?.offsetLeft||0;
+    const height=vv?.height||innerHeight, width=vv?.width||innerWidth;
+    const round=n=>Math.round(n*10)/10;
+    const {safeTop,safeBottom}=measureLarge();
+    return {version:'browser-fit-1.0',modal:el.id,standalone:installed(),fit:el.classList.contains('botanical-browser-screen'),
+      screen:[screen.width,screen.height],inner:[innerWidth,innerHeight],root:[root.clientWidth,root.clientHeight],
+      viewport:{top:round(top),bottom:round(top+height),left:round(left),right:round(left+width),height:round(height),scale:vv?.scale||1},
+      overlay:{top:round(r.top),bottom:round(r.bottom),left:round(r.left),right:round(r.right),height:round(r.height)},
+      gapTop:round(r.top-top),gapBottom:round(top+height-r.bottom),gapLeft:round(r.left-left),gapRight:round(left+width-r.right),
+      safeTop,safeBottom,scrollY,bodyPosition:getComputedStyle(body).position};
+  }
+  window.BotanicalViewport=Object.freeze({snapshot:viewportSnapshot,modalSnapshot});
+  let cartTaps=0,cartTapAt=0;
+  document.getElementById('cartTitle')?.addEventListener('click',()=>{
+    const now=Date.now();if(now-cartTapAt>4000)cartTaps=0;cartTapAt=now;
+    if(++cartTaps<5)return;cartTaps=0;
+    const d=modalSnapshot('cartModal');if(!d)return;
+    alert('Botanical Browser Fit 1.0\nPWA: '+d.standalone+' / fit: '+d.fit+'\nScreen: '+d.screen.join(' × ')+'\nInner: '+d.inner.join(' × ')+' / root: '+d.root.join(' × ')+'\nVisual: '+d.viewport.top+'…'+d.viewport.bottom+' / h '+d.viewport.height+' / scale '+d.viewport.scale+'\nOverlay: '+d.overlay.top+'…'+d.overlay.bottom+'\nDOM gap top/bottom: '+d.gapTop+' / '+d.gapBottom+' px\nSafe: '+d.safeTop+' / '+d.safeBottom+' / scroll: '+d.scrollY);
+  });
   chat?.querySelector('.order-chat-heading')?.addEventListener('click',()=>{
     const now=Date.now();if(now-debugAt>4000)debugTaps=0;debugAt=now;
     if(++debugTaps<5)return;debugTaps=0;

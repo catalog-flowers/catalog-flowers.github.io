@@ -12155,3 +12155,19 @@ html.botanical-keyboard-compact.botanical-keyboard-open #orderChatModal.botanica
 html.botanical-keyboard-compact.botanical-keyboard-open #orderChatModal.botanical-messenger .order-chat-quota { min-height:0; padding-block:2px; }
 #orderChatModal.botanical-messenger .chat-attachment-viewer { position:absolute; }
 #orderChatModal.botanical-messenger .chat-attachment-viewer-panel { max-height:100%; }
+
+/* Botanical Browser Fit 1.0 — full-screen overlay geometry only, mobile browser.
+   No keyboard, chat, inner-card, safe-area or desktop style changes. */
+.botanical-browser-screen {
+  position:fixed !important;
+  box-sizing:border-box;
+  top:var(--botanical-browser-top,0px) !important;
+  left:var(--botanical-browser-left,0px) !important;
+  right:auto !important;
+  bottom:auto !important;
+  width:var(--botanical-browser-width,100%) !important;
+  height:var(--botanical-browser-height,100dvh) !important;
+  max-height:var(--botanical-browser-height,100dvh) !important;
+  /* Avoid a separate translated compositor surface for these fixed backdrops. */
+  transform:none !important;
+}

@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Чат Тест">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Чат Default">
 <meta name="theme-color" content="#edf0e3">
 <link rel="manifest" href="./manifest.webmanifest">
-<title>Botanical Messenger Layout 2.0</title>
+<title>Botanical Messenger Layout 2.1</title>
 <style>
 :root { color-scheme:light; --surface:#f4f4e9; --ink:#35432d; --sage:#a6b58c; --safe-bottom:env(safe-area-inset-bottom,0px); --safe-top:env(safe-area-inset-top,0px); font-family:system-ui,-apple-system,BlinkMacSystemFont,sans-serif; }
 * { box-sizing:border-box; }
@@ -45,7 +45,7 @@ textarea:focus { border-color:#71945d; }
 <body>
 <div id="probe" aria-hidden="true"></div>
 <section id="chat" aria-label="Тестовый чат">
-<header><span class="avatar" aria-hidden="true">🌷</span><div class="heading"><h1>Чат по заказу · тест</h1><div id="status" class="sub">Messenger Layout 2.0</div></div><button id="diagToggle" type="button" aria-expanded="false">Замеры</button></header>
+<header><span class="avatar" aria-hidden="true">🌷</span><div class="heading"><h1>Чат · Default тест</h1><div id="status" class="sub">Messenger Layout 2.1</div></div><button id="diagToggle" type="button" aria-expanded="false">Замеры</button></header>
 <main id="messages" aria-label="Тестовая переписка"><div class="date">12 декабря · тестовая переписка</div></main>
 <footer id="composer"><div class="quota">Демо · сообщения никуда не отправляются</div><form id="form"><button type="button" id="attach" class="round" aria-label="Тест вложения">+</button><textarea id="input" rows="1" placeholder="Введите сообщение…" aria-label="Сообщение"></textarea><button type="submit" id="send" class="round" aria-label="Отправить тестовое сообщение">➤</button></form></footer>
 <div id="edge" aria-hidden="true"></div>
@@ -69,10 +69,10 @@ if(Math.abs(scale-1)<.02){if(!focused&&!keyboard)baseline=Math.max(h,baseline);c
 const stick=nearBottom();root.classList.toggle('keyboard',keyboard);root.classList.toggle('no-safe',noSafe);
 chat.style.top=top+'px';chat.style.left=left+'px';chat.style.width=w+'px';chat.style.height=h+'px';
 if(stick&&lastHeight!==h)scrollBottom();lastHeight=h;
-const cr=chat.getBoundingClientRect(),fr=composer.getBoundingClientRect(),ir=input.getBoundingClientRect(),visualBottom=(vv?.offsetTop||0)+h,probe=getComputedStyle($('probe')),footerStyle=getComputedStyle(composer),r=n=>Math.round(n*10)/10;
-const gap=r(visualBottom-cr.bottom),safe=probe.paddingBottom,footerPad=footerStyle.paddingBottom;
+const cr=chat.getBoundingClientRect(),fr=composer.getBoundingClientRect(),ir=input.getBoundingClientRect(),visualBottom=top+h,probe=getComputedStyle($('probe')),footerStyle=getComputedStyle(composer),r=n=>Math.round(n*10)/10;
+const gap=r(visualBottom-(cr.bottom+scrollY)),safe=probe.paddingBottom,footerPad=footerStyle.paddingBottom;
 $('status').textContent=(standalone()?'PWA':'Safari/браузер')+' · '+(keyboard?'клавиатура открыта':'клавиатура закрыта')+' · зазор '+gap+' px';
-snapshot=['Messenger Layout 2.0 · black-translucent','PWA: '+standalone()+' | keyboard: '+keyboard+' | focus: '+focused,'screen: '+screen.width+' × '+screen.height,'inner: '+innerWidth+' × '+innerHeight+' | root: '+root.clientHeight,'visual: '+r(w)+' × '+r(h)+' | top: '+r(vv?.offsetTop||0)+' | scale: '+scale,'pageTop: '+r(top)+' | scrollY: '+r(scrollY),'safe top/bottom: '+probe.paddingTop+' / '+safe,'baseline: '+r(baseline)+' | shrink: '+r(baseline-h),'chat bottom: '+r(cr.bottom)+' | viewport bottom: '+r(visualBottom),'DOM gap: '+gap+' px','footer bottom: '+r(fr.bottom)+' | input bottom: '+r(ir.bottom),'footer padding: '+footerPad+' | safe mode: '+(noSafe?'off':'auto')].join('\n');
+snapshot=['Messenger Layout 2.1 · default','PWA: '+standalone()+' | keyboard: '+keyboard+' | focus: '+focused,'screen: '+screen.width+' × '+screen.height,'inner: '+innerWidth+' × '+innerHeight+' | root: '+root.clientHeight,'visual: '+r(w)+' × '+r(h)+' | top: '+r(vv?.offsetTop||0)+' | scale: '+scale,'pageTop: '+r(top)+' | scrollY: '+r(scrollY),'safe top/bottom: '+probe.paddingTop+' / '+safe,'baseline: '+r(baseline)+' | shrink: '+r(baseline-h),'chat bottom (page): '+r(cr.bottom+scrollY)+' | viewport bottom: '+r(visualBottom),'DOM gap: '+gap+' px','footer bottom: '+r(fr.bottom)+' | input bottom: '+r(ir.bottom),'footer padding: '+footerPad+' | safe mode: '+(noSafe?'off':'auto')].join('\n');
 $('metrics').textContent=snapshot;
 }
 function focusChanged(){schedule();focusTimers.forEach(clearTimeout);focusTimers=[80,250,450,700].map(ms=>setTimeout(schedule,ms));}

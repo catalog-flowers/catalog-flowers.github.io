@@ -4176,6 +4176,16 @@ function restorePendingSheetAfterCancelledShare_(pendingSheetBackup) {
   localStorage.setItem(PENDING_SHEET_KEY, pendingSheetBackup);
 }
 
+// Botanical Smart Greeting 1.0 — local device time, same as Tomatoes.
+function flowerOrderGreeting_(hour = new Date().getHours()) {
+  if (hour >= 5 && hour <= 10) return "Доброе утро";
+  if (hour >= 11 && hour <= 17) return "Добрый день";
+  if (hour >= 18 && hour <= 22) return "Добрый вечер";
+  return "Доброй ночи";
+}
+function flowerOrderGreetingText_(hour, isAddon = false) {
+  return `${flowerOrderGreeting_(hour)}! Направляю ${isAddon ? "дозаказ" : "заказ"} черенков цветов для подтверждения и оплаты. 🌷`;
+}
 async function shareOrderCardToMax_() {
   // Защита от двойного тапа, пока системное окно MAX открывается или закрывается.
   if (orderShareInProgress) return;
@@ -4195,22 +4205,18 @@ async function shareOrderCardToMax_() {
   let shareCompleted = false;
 
   const hour = new Date().getHours();
-  let greeting;
-
-  if (hour >= 5 && hour <= 10) {
-    greeting = "Доброе утро";
-  } else if (hour >= 11 && hour <= 17) {
-    greeting = "Добрый день";
-  } else if (hour >= 18 && hour <= 22) {
-    greeting = "Добрый вечер";
-  } else {
-    greeting = "Доброй ночи";
+  let isAddon = lastAddonReceiptForChat?.orderId === lastOrderId && Boolean(lastAddonReceiptForChat);
+  // The restored receipt can outlive the in-memory add-on marker.
+  if (!isAddon && pendingSheetBackup) {
+    try {
+      const receipt = JSON.parse(pendingSheetBackup);
+      isAddon = receipt?.orderId === lastOrderId && receipt.mode === "addon";
+    } catch { /* Invalid receipt: keep the normal greeting. */ }
   }
-
   const shareData = {
     files: [generatedFile],
-    title: "Заказ черенков цветов",
-    text: `${greeting}! Заказ черенков цветов для подтверждения и оплаты. 🌷`,
+    title: isAddon ? "Дозаказ черенков цветов" : "Заказ черенков цветов",
+    text: flowerOrderGreetingText_(hour, isAddon),
   };
 
   try {
@@ -7950,7 +7956,7 @@ document.addEventListener("click", (e) => {
     const now=new Date().toISOString();
     const base={orderId:order.orderId,seasonId:api.seasonId,sender:'client',createdAt:now,provisional:true};
     current.previewRows=[
-      {...base,messageId:'preview_text',type:'text',text:'Здравствуйте! Направляю заказ черенков цветов для подтверждения и оплаты. 🌷'},
+      {...base,messageId:'preview_text',type:'text',text:flowerOrderGreetingText_(current.greetingHour)},
       {...base,messageId:'preview_order',type:'order_card',snapshot:{...order,itemCount:order.totalItems}},
     ];
     renderHistory(current,current.previewRows,true);
@@ -8140,11 +8146,15 @@ document.addEventListener("click", (e) => {
     if (!current.hasHistory) $('orderChatLoading').hidden=false;
     configureComposer(current);
     const before=getOrder(current.access.orderId);
-    if(action==='chat_activate'&&current.receiptPending&&before&&!current.addonReceipt)showInitialPreview(current,before);
+    if(action==='chat_activate'&&current.receiptPending&&!current.addonReceipt){
+      if(!Number.isInteger(current.greetingHour))current.greetingHour=new Date().getHours();
+      if(before)showInitialPreview(current,before);
+    }
     try {
       const {base,body}=historyPayload(current.access);
-      const payload=action==='chat_activate'&&current.receiptPending&&current.addonReceipt
-        ? {...body,addonReceipt:current.addonReceipt} : body;
+      const payload=action==='chat_activate'&&current.receiptPending
+        ? (current.addonReceipt ? {...body,addonReceipt:current.addonReceipt}
+          : {...body,greetingHour:current.greetingHour}) : body;
       const result=action==='chat_history'?await fetchChatHistory(current.access):
         {...await api.post(action,payload),_historyBase:base};
       if(session!==current||current.historyEpoch!==epoch)return;

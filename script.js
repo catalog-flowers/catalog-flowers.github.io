@@ -996,7 +996,7 @@ function flowerPhotoFallback(img, original, placeholder) {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') publish();
   });
-  serviceWorker.register('./sw.js?v=20261212-pushbadge1', { scope: './' }).catch(() => undefined);
+  serviceWorker.register('./sw.js?v=20261213-photo-integrity31', { scope: './' }).catch(() => undefined);
 
 
 })();
@@ -2590,7 +2590,7 @@ function warmRemainingProductImages() {
     lastY:window.scrollY, direction:1, inactive:false, controller:null,
     blocked:null, limit:8, ceiling:12, epoch:null, previousRate:null,
     suspect:new Set(), recoveryAttempts:new Map(), retryAt:new Map(), retryTimer:null,
-    recovered:new Set(), recoveryWrites:0, reconciled:false, reconciling:false,
+    legacy:new Set(), recovered:new Set(), recoveryWrites:0, reconciled:false, reconciling:false,
     list:[], signature:'', peak:0, failed:0, quotaFailures:0
   };
   if (state.scheduled) return;
@@ -2605,9 +2605,10 @@ function warmRemainingProductImages() {
     if (state.controller !== controller) {
       state.controller = controller; state.blocked = null; state.attempts.clear();state.recoveryAttempts.clear();
       state.epoch = null; state.previousRate = null; state.limit=8; state.ceiling=12;
-      state.reconciled=false; state.retryAt.clear();
+      state.reconciled=false; state.retryAt.clear(); state.legacy.clear();
     }
-    const all = [...new Set(products.map(p=>flowerPhotoUrl(p.image,'400x0')).filter(url=>/^https:\/\//i.test(url)))];
+    const all = [...new Set(products.map(p=>flowerPhotoUrl(p.image,'400x0')).filter(url=>
+      /^https:\/\/server-flower\.duckdns\.org\/api\/files\/[^/?]+\/[^/?]+\/[^/?]+(?:\?.*)?$/.test(url)))];
     const signature = all.join('\n');
     if (signature !== state.signature) {
       state.signature = signature; state.list = all; state.reconciled=false;
@@ -2615,7 +2616,7 @@ function warmRemainingProductImages() {
       for (const url of state.ready) if (!allowed.has(url)) state.ready.delete(url);
       for (const map of [state.attempts,state.recoveryAttempts,state.retryAt])
         for (const url of map.keys()) if (!allowed.has(url)) map.delete(url);
-      for (const set of [state.suspect,state.recovered])
+      for (const set of [state.suspect,state.legacy,state.recovered])
         for (const url of set) if (!allowed.has(url)) set.delete(url);
     }
     if (state.blocked) return;
@@ -2654,6 +2655,7 @@ function warmRemainingProductImages() {
       if (state.active.size>=state.limit) break;
       if (!eligible.has(url) || state.ready.has(url) || state.active.has(url)) continue;
       const recovery=state.suspect.has(url);
+      if (!recovery && state.legacy.has(url)) continue;
       if (recovery ? (state.recoveryAttempts.get(url)||0)>=2 : (state.attempts.get(url)||0)>=2) continue;
       const retryAt=state.retryAt.get(url)||0;
       if (retryAt>Date.now()) {nextRetry=Math.min(nextRetry,retryAt);continue;}
@@ -2668,15 +2670,27 @@ function warmRemainingProductImages() {
           result=results?.find(item=>item.url===url)||null;
           // A normal request already in flight cannot clear a subsequently reported decode error.
           if (controller===state.controller && state.list.includes(url)) {
-            if (result?.ok && (recovery || !state.suspect.has(url))) {
+            const verified = result?.ok && !result.opaque;
+            const legacy = !recovery && (result?.reason === 'unverified' || result?.opaque);
+            if (legacy) {
+              state.legacy.add(url);
+            } else if (verified && (recovery || !state.suspect.has(url))) {
               state.ready.add(url); state.attempts.delete(url); state.retryAt.delete(url);
-              if (recovery) {state.suspect.delete(url);state.recovered.add(url);state.recoveryWrites++;}
+              if (recovery) {
+                state.suspect.delete(url); state.legacy.delete(url); state.recovered.add(url); state.recoveryWrites++;
+                const placeholder = window.FlowerPrototype?.photoPlaceholder;
+                for (const img of catalog.querySelectorAll('.product-image img[data-photo-url]')) {
+                  if (img.dataset.photoUrl === url && img.getAttribute('src') === placeholder) {
+                    retryRecoveredCatalogPhoto(img);
+                  }
+                }
+              }
             } else if (controller===navigator.serviceWorker?.controller) {
               if (!results) state.blocked='worker-unavailable';
               else if (!recovery && !state.suspect.has(url)) state.attempts.set(url,(state.attempts.get(url)||0)+1);
-              if (!result?.ok) state.retryAt.set(url,Date.now()+(recovery?1000:350));
+              if (!verified) state.retryAt.set(url,Date.now()+(recovery?1000:350));
             }
-            tune(result);
+            if (!legacy) tune(verified ? result : {...result,ok:false});
           }
           if (result) window.BotanicalPerf?.cacheObserved?.(result,true);
         } catch {
@@ -2700,10 +2714,8 @@ function warmRemainingProductImages() {
         try {
           const keys=new Set((await (await caches.open('flower-product-images-v1')).keys()).map(k=>k.url));
           if (state.signature!==checkedSignature || state.controller!==controller) return;
-          for (const url of state.list) {
-            if (!keys.has(url)) state.ready.delete(url);
-            else if (!state.suspect.has(url)) state.ready.add(url);
-          }
+          // A legacy opaque entry may exist on disk without a successful response.
+          for (const url of state.ready) if (!keys.has(url)) state.ready.delete(url);
         } catch { /* Optional storage; normal image loading still works. */ }
         finally {state.reconciling=false;warmRemainingProductImages();}
       })();
@@ -2732,6 +2744,16 @@ window.addEventListener('pagehide', () => {
 window.addEventListener('pageshow', () => {
   const state=warmRemainingProductImages.state; if(state){state.inactive=false;warmRemainingProductImages();}
 });
+function retryRecoveredCatalogPhoto(img) {
+  const state = warmRemainingProductImages.state;
+  const url = img.dataset.photoUrl;
+  if (!img.isConnected || img.dataset.photoRepairAttempted || !state?.recovered.has(url) ||
+      !state.ready.has(url) || state.controller !== navigator.serviceWorker?.controller) return false;
+  img.dataset.photoRepairAttempted = '1';
+  img.src = url; // The service worker has already stored this exact URL.
+  return true;
+}
+
 // Called only by the actual tile error handler, not by removed/retired image nodes.
 // A fallback original remains visible while the thumbnail gets bounded recovery in the background.
 function requestCatalogPhotoRecovery(url) {
@@ -2739,7 +2761,7 @@ function requestCatalogPhotoRecovery(url) {
   const state=warmRemainingProductImages.state;
   if (!state || !url) return;
   if (!state.suspect.has(url)) {
-    state.suspect.add(url); state.ready.delete(url); state.reconciled=false;
+    state.suspect.add(url); state.ready.delete(url); state.recovered.delete(url); state.reconciled=false;
     state.retryAt.set(url,Date.now()+350);
   }
   warmRemainingProductImages();
@@ -3319,18 +3341,19 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
         const placeholder=window.FlowerPrototype?.isOnline && window.FlowerPrototype.photoPlaceholder;
         if (source===placeholder) return;
         const full=flowerPhotoVariants(product.image)?.medium || flowerPhotoUrl(product.image), thumb=img.dataset.photoUrl;
-        if (source===thumb && thumb!==full) {
+        if (source===thumb && thumb!==full && !img.dataset.photoRepairAttempted) {
           img.dataset.failedThumb='1';
           window.BotanicalPerf?.photoOutcome('thumbnailError',thumb);
           requestCatalogPhotoRecovery(thumb);
         } else {
           window.BotanicalPerf?.photoOutcome('originalError',thumb);
-
         }
         img.classList.remove("loaded");
         imageBox.classList.remove("image-ready");
         imageBox.classList.add("image-failed");
-        flowerPhotoFallback(img, product.image, placeholder);
+        if (source !== thumb && retryRecoveredCatalogPhoto(img)) return;
+        if (img.dataset.photoRepairAttempted && placeholder) img.src = placeholder;
+        else flowerPhotoFallback(img, product.image, placeholder);
       };
 
       img.addEventListener("load", showImage);

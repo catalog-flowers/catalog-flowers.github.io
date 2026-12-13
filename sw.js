@@ -75,6 +75,17 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
   await self.clients.claim();
 })()));
 
+function managedPhoto(value) {
+  const url = new URL(value);
+  return url.origin === 'https://server-flower.duckdns.org' &&
+    /^\/api\/files\/[^/]+\/[^/]+\/[^/]+$/.test(url.pathname) && !url.searchParams.has('token');
+}
+
+function verifiedPhoto(response) {
+  return response.type !== 'opaque' && response.status === 200 &&
+    response.headers.get('content-type')?.startsWith('image/');
+}
+
 // Allow only configured thumbnail sizes for the exact published original URL.
 function photoAllowed(clientId, value) {
   const allowed = allowedByClient.get(clientId);
@@ -104,18 +115,24 @@ async function cachePhoto(request, mayStore, forceRefresh = false) {
     cache = await caches.open(CACHE);
     const hit = forceRefresh ? null : await cache.match(request);
     if (!forceRefresh && recovering.has(url)) return joinRepair();
-    if (hit) return { response: hit, source: 'hit', stored: Promise.resolve({ok:true}) };
+    if (hit && (verifiedPhoto(hit) || hit.type === 'opaque')) {
+      // Keep old opaque entries usable offline. Only a tile error triggers repair.
+      const saved = hit.type === 'opaque' ? {ok:false,reason:'unverified'} : {ok:true};
+      return {response:hit, source:'hit', stored:Promise.resolve(saved)};
+    }
   } catch { /* Storage is optional; the normal network path still works. */ }
 
+  mayStore = mayStore && managedPhoto(url);
   if (!mayStore || !cache) return { response: await fetch(request), source: 'network', stored: Promise.resolve({ok:false,reason:mayStore?'storage':'not-allowed'}) };
   if (!forceRefresh && recovering.has(url)) return joinRepair();
   const joined = pending.has(url);
   if (!joined) {
     const task = (async () => {
-      const response = await fetch(request, { credentials: 'omit', ...(forceRefresh?{cache:'reload'}:{}) });
-      const cacheable = response.type === 'opaque' ||
-          (response.ok && response.headers.get('content-type')?.startsWith('image/'));
-      const stored = cacheable ? cache.put(request, response.clone()).then(
+      // PocketBase serves CORS headers. One GET lets us check the real status.
+      const response = await fetch(new Request(url, {
+        mode:'cors', credentials:'omit', cache:forceRefresh?'reload':'default',
+      }));
+      const stored = verifiedPhoto(response) ? cache.put(request, response.clone()).then(
         () => ({ok:true,at:Date.now()}),
         error => ({ok:false,reason:error?.name==='QuotaExceededError'?'quota':'storage'})
       ) : Promise.resolve({ok:false,reason:'response'});
@@ -178,7 +195,7 @@ self.addEventListener('message', event => {
     return;
   }
   if (event.data?.type === 'flower-product-photos' && Array.isArray(event.data.urls)) {
-    const urls = [...new Set(event.data.urls.slice(0, 5000).map(publicPhoto).filter(Boolean))];
+    const urls = [...new Set(event.data.urls.slice(0, 5000).map(publicPhoto).filter(url => url && managedPhoto(url)))];
     allowedByClient.set(client, new Set(urls));
     if (event.data.diagnostics) diagnosticClients.add(client); else diagnosticClients.delete(client);
     if (urls.length && event.data.warm === true) event.waitUntil(primePhotos(urls.slice(0, 24)));

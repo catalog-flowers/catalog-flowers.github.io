@@ -354,7 +354,28 @@ window.FLOWER_CATALOG_ENDPOINT = "https://script.google.com/macros/s/AKfycbwoi-L
 ;
 
 /* Botanical Smart Photo 2.0 — presentation URLs only, source data unchanged. */
+/* Botanical Smart Photo Sync 2.0 — direct WebP variants; legacy URLs still work. */
+function flowerPhotoVariants(value) {
+  try {
+    const url = new URL(String(value || ''));
+    if (url.origin !== 'https://server-flower.duckdns.org' || url.username || url.password || url.hash ||
+        !/^\/api\/files\/[^/]+\/[^/]+\/[^/]+$/.test(url.pathname) ||
+        url.searchParams.has('token') || url.searchParams.has('__vpn_test')) return null;
+    const name = url.searchParams.get('bp400');
+    if (url.searchParams.getAll('bp400').length !== 1) return null;
+    if (!name || !/^[a-zA-Z0-9_-]+\.webp$/.test(name) || !/\.webp$/i.test(url.pathname) ||
+        [...url.searchParams.keys()].some(k => k !== 'bp400' && k !== 'thumb')) return null;
+    const canonical = new URL(url.href);
+    canonical.searchParams.delete('thumb');
+    const medium = new URL(url.href); medium.search = '';
+    const small = new URL(medium.href);
+    small.pathname = small.pathname.slice(0, small.pathname.lastIndexOf('/') + 1) + name;
+    return {canonical:canonical.href, small:small.href, medium:medium.href};
+  } catch { return null; }
+}
 function flowerPhotoUrl(value, size = '') {
+  const variants = flowerPhotoVariants(value);
+  if (variants) return size === '400x0' ? variants.small : size === '800x0' ? variants.medium : variants.canonical;
   const source = String(value || '');
   try {
     const url = new URL(source);
@@ -369,6 +390,12 @@ function flowerPhotoUrl(value, size = '') {
 function flowerPhotoFallback(img, original, placeholder) {
   const current = img.getAttribute('src');
   if (!current || current === placeholder) return;
+  const variants = flowerPhotoVariants(original);
+  if (variants) {
+    if (current !== variants.medium) img.src = variants.medium;
+    else if (placeholder) img.src = placeholder;
+    return;
+  }
   const full = flowerPhotoUrl(original);
   if (full && current !== full) img.src = full;
   else if (placeholder) img.src = placeholder;
@@ -563,14 +590,15 @@ function flowerPhotoFallback(img, original, placeholder) {
       loader.onerror = () => { if (generation === popupPhotoGeneration) popupPhotoLoader = null; };
       loader.src = medium;
     }
-    const canOpenOriginal = original !== thumb && /^https:\/\//.test(original);
+    const displayPhoto = flowerPhotoVariants(original)?.medium || original;
+    const canOpenOriginal = displayPhoto !== thumb && /^https:\/\//.test(displayPhoto);
     image.tabIndex = canOpenOriginal ? 0 : -1;
     image.classList.toggle('flower-photo-original-link', canOpenOriginal);
     if (canOpenOriginal) {
       image.setAttribute('role', 'button');
-      image.setAttribute('aria-label', product.title + ' — открыть оригинал фотографии');
-      image.title = 'Открыть оригинал фотографии';
-      image.onclick = () => window.open(original, '_blank', 'noopener,noreferrer');
+      image.setAttribute('aria-label', product.title + (flowerPhotoVariants(original) ? ' — открыть фотографию' : ' — открыть оригинал фотографии'));
+      image.title = flowerPhotoVariants(original) ? 'Открыть фотографию' : 'Открыть оригинал фотографии';
+      image.onclick = () => window.open(displayPhoto, '_blank', 'noopener,noreferrer');
       image.onkeydown = event => {
         if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); image.onclick(); }
       };
@@ -925,7 +953,7 @@ function flowerPhotoFallback(img, original, placeholder) {
 
   function invalidatePhoto(value) {
     const url = publicPhoto(value);
-    if (urls.includes(publicPhoto(flowerPhotoUrl(url)))) {
+    if (urls.includes(url) || urls.includes(publicPhoto(flowerPhotoUrl(url)))) {
       try { serviceWorker.controller?.postMessage({ type: 'flower-photo-invalid', url }); }
       catch { /* The browser may have already replaced the worker. */ }
     }
@@ -933,7 +961,10 @@ function flowerPhotoFallback(img, original, placeholder) {
 
   window.FlowerPhotoCache = {
     updateProducts(products) {
-      const next = [...new Set(products.map(product => publicPhoto(flowerPhotoUrl(product.image))).filter(Boolean))];
+      const next = [...new Set(products.flatMap(product => {
+        const v = flowerPhotoVariants(product.image);
+        return v ? [v.small, v.medium] : [flowerPhotoUrl(product.image)];
+      }).map(publicPhoto).filter(Boolean))];
       if (next.length === urls.length && next.every((url, index) => url === urls[index])) return;
       urls = next;
       publish(false);
@@ -3273,7 +3304,7 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
       const showImage = () => {
         const source=img.getAttribute('src');
         if (!source || !img.naturalWidth) return;
-        if (img.dataset.failedThumb && source===flowerPhotoUrl(product.image)) {
+        if (img.dataset.failedThumb && source===(flowerPhotoVariants(product.image)?.medium || flowerPhotoUrl(product.image))) {
           window.BotanicalPerf?.photoOutcome('fallbackLoaded',img.dataset.photoUrl);
         } else if (source===img.dataset.photoUrl) {
           window.BotanicalPerf?.photoOutcome('primaryLoaded',img.dataset.photoUrl);
@@ -3287,7 +3318,7 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
         if (!source || !img.complete || img.naturalWidth>0) return;
         const placeholder=window.FlowerPrototype?.isOnline && window.FlowerPrototype.photoPlaceholder;
         if (source===placeholder) return;
-        const full=flowerPhotoUrl(product.image), thumb=img.dataset.photoUrl;
+        const full=flowerPhotoVariants(product.image)?.medium || flowerPhotoUrl(product.image), thumb=img.dataset.photoUrl;
         if (source===thumb && thumb!==full) {
           img.dataset.failedThumb='1';
           window.BotanicalPerf?.photoOutcome('thumbnailError',thumb);

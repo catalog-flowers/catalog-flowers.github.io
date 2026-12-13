@@ -996,7 +996,7 @@ function flowerPhotoFallback(img, original, placeholder) {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') publish();
   });
-  serviceWorker.register('./sw.js?v=20261213-photo-integrity31', { scope: './' }).catch(() => undefined);
+  serviceWorker.register('./sw.js?v=20261213-photo-integrity31-push-open1', { scope: './' }).catch(() => undefined);
 
 
 })();
@@ -7662,13 +7662,6 @@ document.addEventListener("click", (e) => {
     new MutationObserver(()=>{if(visible(savedModal)&&chatPushSupported()&&Notification.permission==='granted')void prepareChatPush();})
       .observe(savedModal,{attributes:true,attributeFilter:['style','aria-hidden','hidden']});
   }
-  const pushOrderId=typeof window.location==='object'?new URLSearchParams(window.location.search).get('chat'):null;
-  if(pushOrderId&&api.proof(getOrder(pushOrderId))){
-    const url=new URL(window.location.href);
-    url.searchParams.delete('chat');
-    window.history.replaceState(null,'',url);
-    void openChat(pushOrderId,false);
-  }
   bindPanelButton('closeOrderChat',()=>visible($('orderChatAttachmentViewer'))?closeAttachmentViewer():closeChat());
   bindPanelButton('closeOrderChatAttachment',closeAttachmentViewer);
   bindPanelButton('orderChatMaxBack',()=>closeChat());
@@ -8480,7 +8473,30 @@ document.addEventListener("click", (e) => {
     }).map(order=>order.orderId));
     if(ids.size)void refreshSummaries(ids);
   },30000);
+  function openNotificationChat(){
+    const url=new URL(window.location.href);
+    const orderId=url.searchParams.get('chat');
+    if(orderId===null)return;
+    const order=getOrder(orderId);
+    const canOpen=api.proof(order)&&order.syncState!=='unavailable';
+    if(canOpen&&visible(sheetModal)){
+      // Preserve pending order receipts until the buyer closes them.
+      const observer=new MutationObserver(()=>{
+        if(visible(sheetModal))return;
+        observer.disconnect();
+        openNotificationChat();
+      });
+      observer.observe(sheetModal,{attributes:true,attributeFilter:['style','hidden']});
+      return;
+    }
+    url.searchParams.delete('chat');
+    window.history.replaceState(window.history.state,'',url);
+    if(canOpen)void openChat(orderId,false);
+    else if(api.isOrderId(orderId))showToast(order?.syncState==='unavailable'
+      ?'Заказ недоступен.':'Восстановите доступ к заказу, чтобы открыть чат.');
+  }
   updateTools();renderSavedOrdersSummary();void refreshSummaries();syncRealtimeWatches();
+  queueMicrotask(openNotificationChat);
 })();
 ;
 

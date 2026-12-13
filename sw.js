@@ -53,7 +53,17 @@ self.addEventListener('notificationclick',event=>{
   event.notification.close();
   const url=new URL(self.registration.scope);
   url.searchParams.set('chat',id);
-  event.waitUntil(self.clients.openWindow(url.href));
+  event.waitUntil((async()=>{
+    const indexPath=new URL('index.html',url).pathname;
+    const windows=await self.clients.matchAll({type:'window',includeUncontrolled:true}).catch(()=>[]);
+    const catalog=windows.find(client=>{
+      const current=new URL(client.url);
+      return current.origin===url.origin&&(current.pathname===url.pathname||current.pathname===indexPath);
+    });
+    const target=typeof catalog?.navigate==='function' ? await catalog.navigate(url.href).catch(()=>null) : null;
+    if(target)await target.focus().catch(()=>undefined);
+    else await self.clients.openWindow(url.href);
+  })());
 });
 
 function publicPhoto(value) {

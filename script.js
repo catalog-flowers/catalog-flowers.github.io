@@ -1710,6 +1710,17 @@ const popup = document.getElementById("popup");
 
 const popupBox = document.querySelector(".popup-box");
 
+// Botanical Popup Smooth 1.0 — time the entrance from the visible frame.
+let popupEntranceTimer = null;
+function clearPopupEntrance() {
+  if (popupEntranceTimer !== null) clearTimeout(popupEntranceTimer);
+  popupEntranceTimer = null;
+  popupBox.classList.remove("modal-open-soft");
+}
+popupBox.addEventListener("animationend", event => {
+  if (event.target === popupBox && event.animationName === "popupSoft") clearPopupEntrance();
+});
+
 const cartBox = document.querySelector(".cart-box");
 
 const checkoutBox = document.querySelector(".checkout-box");
@@ -3371,15 +3382,13 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
       lockBody();
 
       setTimeout(() => {
+        clearPopupEntrance();
+        popupBox.classList.add("modal-open-soft");
         popup.style.display = "flex";
         catalogPopupPending = false;
+        // Fallback for reduced motion / browsers without animationend.
+        popupEntranceTimer = setTimeout(clearPopupEntrance, 700);
       }, 140);
-
-      popupBox.classList.add("modal-open-soft");
-
-      setTimeout(() => {
-        popupBox.classList.remove("modal-open-soft");
-      }, 300);
 
 
       document.getElementById("popupTitle").textContent = product.title;
@@ -4391,7 +4400,8 @@ checkoutModal.addEventListener("click", (e) => {
 });
 
 popup.addEventListener("click", (e) => {
-  if (e.target === popup) {
+  if (e.target === popup && !popupBox.classList.contains("modal-hide")) {
+    clearPopupEntrance();
     popupBox.classList.add("modal-hide");
 
     requestAnimationFrame(() => {
@@ -5781,6 +5791,7 @@ receivingCity.addEventListener("input", () => {
 
 document.getElementById("popupBack").onclick = () => window.FlowerUI.afterPanelPress(document.getElementById("popupBack"), () => {
   if (!isDialogVisible(popup) || popupBox.classList.contains("modal-hide")) return;
+  clearPopupEntrance();
   popupBox.classList.add("modal-hide");
 
   setTimeout(() => {

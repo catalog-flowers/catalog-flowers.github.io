@@ -8158,9 +8158,8 @@ body:has(#loadingScreen.is-finishing) .logo-flower {
   isolation: isolate;
 }
 
-/* Rose Enamel — чистое закругление */
+/* Rose Enamel — только окно сорта. Каталог использует красный Crystal Frame 4px. */
 
-.catalog .product[data-available="false"],
 .popup[data-available="false"] .popup-box {
   background-image: linear-gradient(#f7d8d3, #f7d8d3);
   background-size: 24px 24px;
@@ -8168,15 +8167,10 @@ body:has(#loadingScreen.is-finishing) .logo-flower {
   background-repeat: no-repeat;
 }
 
-.catalog .product[data-available="false"] {
-  box-shadow: var(--flower-ceramic-depth);
-}
-
 .popup[data-available="false"] .popup-box {
   box-shadow: var(--flower-window-depth);
 }
 
-.catalog .product[data-available="false"]::before,
 .popup[data-available="false"] .popup-box::before {
   content: "";
   position: absolute;
@@ -12485,12 +12479,24 @@ html.qwen-exact.botanical-messenger-open .qwen-atmo,html.qwen-exact.botanical-me
 @keyframes step6MessagePop {0%,100%{transform:scale(1)}42%{transform:scale(1.25)}78%{transform:scale(.97)}}
 @media(prefers-reduced-motion:reduce){.step6-rim-effect,.step6-message-light{display:none!important}.catalog .product.pressed{transform:none!important}#savedOrdersCount.step6-message-pop{animation:none!important}}
 
+/* Crystal Frame 1.2 — unavailable: the same continuous 4px optical rim in rose.
+   No old clipped border, corner patch or second outline. */
+.catalog .product[data-available="false"]::before {
+  background:linear-gradient(155deg,#ebc5be 0%,#d7a29a 32%,#c98277 72%,#daa49b 100%);
+  box-shadow:inset 0 1px 1px #fff3efed,
+    inset 1px 0 1px #fff3ef9e,
+    inset 0 -2px 2px #8f352a55,
+    inset -1px 0 1px #8f352a28;
+  clip-path:none;
+}
+
 /* Production guards — no change to the approved colours, geometry or visible motion. */
 html.optical-background-paused .qwen-blob,
 html.flower-catalog-preparing .qwen-blob {animation-play-state:paused;}
 @supports not ((mask-composite: exclude) or (-webkit-mask-composite: xor)) {
   .catalog .product::before {padding:0; background:none; border:4px solid #b5c3a3;}
   .catalog .product.in-cart::before {background:none; border-color:#d1b16b;}
+  .catalog .product[data-available="false"]::before {padding:0; background:none; border:4px solid #c98277;}
 }
 
 
@@ -12545,8 +12551,9 @@ html.flower-catalog-preparing .qwen-blob {animation-play-state:paused;}
 #popup .popup-title > .flower-product-number {
   top:4px; left:4px; border-top-left-radius:14px;
 }
-/* The global celebration canvas rule must not lift ambient petals over modals. */
-#qwen-floating-petals { z-index:-1 !important; }
+/* Botanical Popup Smooth 1.0 — restore the approved foreground petals.
+   Same layer as Optical Motion / Cart Polish, no pointer interception. */
+#qwen-floating-petals { z-index:999999999 !important; pointer-events:none; }
 
 /* Compact porcelain empty state. All existing search/filter handlers remain. */
 #catalogEmpty {
@@ -12589,4 +12596,13 @@ html.flower-catalog-preparing .qwen-blob {animation-play-state:paused;}
 }
 @media (prefers-reduced-motion:reduce) {
   #catalogEmpty #resetCatalogFilters:active {transform:none;}
+}
+
+/* Keep the original 520ms spring entrance; no filter or extra layer. */
+#popup .popup-box.modal-open-soft:not(.modal-hide) {
+  animation:popupSoft .52s cubic-bezier(.22,1,.36,1) both;
+}
+@media (prefers-reduced-motion:reduce) {
+  #popup .popup-box.modal-open-soft:not(.modal-hide) { animation:none; }
+  #popup .popup-box { transition:none; }
 }

@@ -3388,7 +3388,7 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
         catalogPopupPending = false;
         // Fallback for reduced motion / browsers without animationend.
         popupEntranceTimer = setTimeout(clearPopupEntrance, 700);
-      }, 140);
+      }, 100);
 
 
       document.getElementById("popupTitle").textContent = product.title;

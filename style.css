@@ -12600,7 +12600,7 @@ html.flower-catalog-preparing .qwen-blob {animation-play-state:paused;}
 
 /* Keep the original 520ms spring entrance; no filter or extra layer. */
 #popup .popup-box.modal-open-soft:not(.modal-hide) {
-  animation:popupSoft .52s cubic-bezier(.22,1,.36,1) both;
+  animation:popupSoft .32s cubic-bezier(.22,1,.36,1) both;
 }
 @media (prefers-reduced-motion:reduce) {
   #popup .popup-box.modal-open-soft:not(.modal-hide) { animation:none; }

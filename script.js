@@ -1966,7 +1966,8 @@ function syncProductCardsFromCart() {
   const quantities = new Map(cart.map(item => [String(item.id), Number(item.qty) || 0]));
   document.querySelectorAll(".product").forEach((card) => {
     const inCart = quantities.get(String(card.dataset.productId)) || 0;
-    if (cardQuantitySnapshot.get(card) === inCart) return;
+    const previousCartQty = cardQuantitySnapshot.get(card);
+    if (previousCartQty === inCart) return;
     const button = card.querySelector(".add-btn");
     const stamp = card.querySelector(".cart-stamp");
 
@@ -1974,8 +1975,14 @@ function syncProductCardsFromCart() {
     cardQuantitySnapshot.set(card, inCart);
 
     card.classList.toggle("in-cart", inCart > 0);
+    if (previousCartQty === 0 && inCart > 0) step6RimMotion(card, "flash");
+    else if (previousCartQty > 0 && inCart === 0) step6RimMotion(card, "return");
     button.classList.remove("added");
     button.textContent = inCart > 0 ? "+ Ещё" : "Добавить";
+    const reflection = document.createElement("span");
+    reflection.className = "qwen-button-reflection";
+    reflection.setAttribute("aria-hidden", "true");
+    button.append(reflection);
     button.setAttribute(
       "aria-label",
       inCart > 0 ? "Добавить ещё. В корзине " + inCart : "Добавить в корзину",
@@ -1993,6 +2000,66 @@ function syncProductCardsFromCart() {
 }
 
 const cardQuantitySnapshot = new WeakMap();
+function step6MotionAllowed() {
+  return !document.hidden && !document.getElementById('loadingScreen') && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+function step6RimMotion(card, kind) {
+  card.querySelector('.step6-rim-effect')?.remove();
+  if (!step6MotionAllowed() || !card.isConnected || !CSS.supports('mask-composite','exclude') && !CSS.supports('-webkit-mask-composite','xor')) return;
+  const layer=document.createElement('span');
+  layer.className='step6-rim-effect step6-rim-'+kind;
+  layer.setAttribute('aria-hidden','true');
+  layer.addEventListener('animationend',()=>layer.remove(),{once:true});
+  layer.addEventListener('animationcancel',()=>layer.remove(),{once:true});
+  card.append(layer);
+  setTimeout(()=>layer.remove(),700); // cleanup if animation is interrupted
+}
+function step6MessageTouch(banner,count) {
+  if (!step6MotionAllowed() || banner.hidden || !banner.getClientRects().length) return;
+  banner.querySelector('.step6-message-light')?.remove();
+  const shine=document.createElement('span');
+  shine.className='step6-message-light';shine.setAttribute('aria-hidden','true');
+  shine.addEventListener('animationend',()=>shine.remove(),{once:true});
+  shine.addEventListener('animationcancel',()=>shine.remove(),{once:true});
+  banner.append(shine);setTimeout(()=>shine.remove(),1200);
+  count.classList.remove('step6-message-pop');
+  // Restart only on a changed unread count, never on a routine repaint.
+  requestAnimationFrame(()=>{if(!count.hidden && step6MotionAllowed()){count.classList.add('step6-message-pop');count.addEventListener('animationend',()=>count.classList.remove('step6-message-pop'),{once:true});}});
+}
+// Pure visual state. Never persist or send it, and never replay an initial count.
+let opticalIncomingPrevious = null;
+function opticalRenderIncomingMotion(banner,count) {
+  const snapshot = window.flowerOpticalIncomingSnapshot_?.();
+  if (!snapshot) return;
+  const previous = opticalIncomingPrevious;
+  opticalIncomingPrevious = snapshot;
+  let animate = false;
+  for (const [id,next] of snapshot) {
+    const old = previous?.get(id);
+    const sameOrder = old && old.birth === next.birth;
+    const seen = sameOrder ? new Set(old.seen || []) : new Set();
+    const freshIdentity = !next.messageId || !seen.has(next.messageId);
+    if (sameOrder && old.confirmed && next.confirmed && freshIdentity &&
+        next.unread > old.unread && next.at > 0 &&
+        (next.at > old.at || (next.at === old.at && next.messageId && next.messageId !== old.messageId))) animate = true;
+    if(next.messageId)seen.add(next.messageId);
+    while(seen.size>32)seen.delete(seen.values().next().value);
+    next.seen = seen;
+    // Older summaries and archival repeats cannot reset the visual high-water mark.
+    if(sameOrder && old.at>next.at){next.at=old.at;next.messageId=old.messageId;}
+  }
+  if(animate && step6MotionAllowed()) step6MessageTouch(banner,count);
+}
+// Limit the reveal to the first visible batch, not virtualized scroll batches.
+function opticalRevealAfterPreparation() {
+  if (!step6MotionAllowed()) return;
+  Array.from(catalog.querySelectorAll('.product')).slice(0,10).forEach((card,i)=>{
+    card.classList.remove('product-enter');
+    card.style.setProperty('--enter-delay',i*42+'ms');
+    card.classList.add('product-enter');
+  });
+}
+
 
 function getCatalogProductsFromResponse(data) {
   const rows = Array.isArray(data) ? data : Array.isArray(data?.products) ? data.products : null;
@@ -2983,7 +3050,7 @@ function resetCatalogTiles(selection, viewport = null) {
   catalogTopSpacer = makeCatalogSpacer(); catalogBottomSpacer = makeCatalogSpacer();
   catalog.classList.add('catalog-smart-render');
   catalog.replaceChildren(catalogTopSpacer, catalogBottomSpacer);
-  if (!selection.length) { catalogWindowStart = catalogWindowEnd = 0; return; }
+  if (!selection.length) { catalogAnimateInitial = false; catalogWindowStart = catalogWindowEnd = 0; return; }
   const anchorIndex = viewport?.productId ? selection.findIndex(p => String(p.id) === viewport.productId) : -1;
   const anchorRow = anchorIndex >= 0 ? Math.floor(anchorIndex / catalogColumns) : 0;
   const screenRows = Math.max(2, Math.ceil(innerHeight / catalogEstimate));
@@ -3031,6 +3098,9 @@ function scheduleCatalogWindow() {
   catalogRenderFrame = requestAnimationFrame(() => { catalogRenderFrame = 0; appendCatalogBatchIfNear(true); });
 }
 window.addEventListener('resize', scheduleCatalogWindow, {passive:true});
+catalog.addEventListener('animationend', event=>{
+  if(event.animationName==='productEnterSoft')event.target.classList.remove('product-enter');
+});
 
 function createCatalogCards(start, end) {
   const displayedProducts = catalogRenderedProducts.slice(start, end);
@@ -3044,9 +3114,9 @@ function createCatalogCards(start, end) {
 
     card.className = "product";
 
-    if (catalogAnimateInitial && productIndex < 8) {
+    if (catalogAnimateInitial && offset < 10 && step6MotionAllowed()) {
       card.classList.add("product-enter");
-      card.style.setProperty("--enter-delay", productIndex * 35 + "ms");
+      card.style.setProperty("--enter-delay", offset * 42 + "ms");
     }
 
     card.dataset.productId = String(product.id);
@@ -3119,7 +3189,7 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
     </div>
 
     <button class="add-btn">
-      Добавить
+      <span class="qwen-button-reflection" aria-hidden="true"></span>Добавить
     </button>
 
   </div>
@@ -3469,8 +3539,13 @@ function renderCart() {
     div.innerHTML = `
 
       <div class="cart-item-main">
-        <img class="cart-item-image" src="${escapeHtml(flowerPhotoUrl(item.image, '400x0'))}" alt="" width="44" height="44" loading="lazy" decoding="async">
-        <div class="cart-item-title">${escapeHtml(item.title)}</div>
+        <div class="cart-item-thumb">
+          <img class="cart-item-image" src="${escapeHtml(flowerPhotoUrl(item.image, '400x0'))}" alt="" width="44" height="44" loading="lazy" decoding="async">
+        </div>
+        <div class="cart-item-copy">
+          <div class="cart-item-title">${escapeHtml(item.title)}</div>
+          <div class="cart-item-cost">${Number(item.qty) || 0} × ${(Number(item.price) || 0).toLocaleString("ru-RU")} ₽ = <strong>${((Number(item.price) || 0) * (Number(item.qty) || 0)).toLocaleString("ru-RU")} ₽</strong></div>
+        </div>
       </div>
 
       <div class="cart-controls">
@@ -5329,6 +5404,7 @@ function renderSavedOrdersSummary() {
     } catch {}
   }
   banner.hidden = savedOrders.length === 0 && !(ONLINE_ORDERS && readPendingOrderRequest());
+  opticalRenderIncomingMotion(banner,count);
 }
 
 renderSavedOrdersSummary();
@@ -5803,6 +5879,7 @@ loadCatalogData()
     const finishPreparation = () => {
       window.BotanicalPerf?.mark("overlayClosedMs", performance.now());
       loadingScreen?.remove();
+      if (!recoveredScroll) opticalRevealAfterPreparation();
       resumePendingFlowerOrder(true);
       if (!loadingScreen) warmRemainingProductImages();
       if (initialCatalogLoadSource === 'fresh-cache') void refreshCatalogInBackground();
@@ -5993,6 +6070,7 @@ function applyProductSearch() {
     selection.every((product, index) => product === catalogRenderedProducts[index]);
   if (!sameSelection) {
     try { sessionStorage.removeItem(SMART_SCROLL_KEY); } catch {}
+    catalogAnimateInitial = true; // changed search/category only
     resetCatalogTiles(selection);
   }
 
@@ -7167,6 +7245,23 @@ document.addEventListener("click", (e) => {
   };
   window.getOrderChatUnreadTotal_=() => savedOrders.reduce((total,order)=>total+
     (order.syncState==='confirmed' ? Math.max(0,Number(summaryView(order).unread)||0) : 0),0);
+  window.flowerOpticalIncomingSnapshot_=()=>{
+    const snapshot=new Map();
+    for(const order of savedOrders){
+      let at=time(order.lastIncomingAt),messageId=order.lastIncomingMessageId||'';
+      const state=realtimeChats.get(order.orderId);
+      if(state&&state.token===order.chatToken&&state.birth===order.createdAt){
+        for(const row of state.rows.values()){
+          if(row.sender==='client'||row.readByClient||row.locallyRead||isTechnicalCompanion(row))continue;
+          const incoming=time(row.createdAt);
+          if(incoming>at||(incoming===at&&!messageId)){at=incoming;messageId=row.messageId;}
+        }
+      }
+      snapshot.set(order.orderId,{birth:order.createdAt,at,messageId,
+        confirmed:order.syncState==='confirmed',unread:Math.max(0,Number(summaryView(order).unread)||0)});
+    }
+    return snapshot;
+  };
   async function refreshSummaries(ids=null) {
     if (summaryRequest || document.hidden || !savedOrders.length) return summaryRequest;
     const requested=savedOrders.filter(order=>api.proof(order)&&(!ids||ids.has(order.orderId)));
@@ -8889,26 +8984,26 @@ document.addEventListener("click", (e) => {
     scatterCartFlowers(target);
   }
   function flyToCart(photo, target, origin) {
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || !photo?.complete || !photo.naturalWidth) return;
-    const from = origin.getBoundingClientRect(), to = target.getBoundingClientRect();
-    const flight = document.createElement('img');
-    flight.className = 'flower-cart-flight';
-    flight.src = photo.currentSrc || photo.src;
-    flight.alt = '';
-    flight.setAttribute('aria-hidden', 'true');
-    flight.style.left = (from.left + from.width / 2 - 22) + 'px';
-    flight.style.top = (from.top + from.height / 2 - 22) + 'px';
-    document.body.appendChild(flight);
-    if (!flight.animate) { flight.remove(); pulseCart(target); return; }
-    const dx = to.left + to.width / 2 - from.left - from.width / 2;
-    const dy = to.top + to.height / 2 - from.top - from.height / 2;
-    const animation = flight.animate([
-      {transform: 'translate(0, 0) scale(1)', opacity: 1},
-      {transform: `translate(${dx * .5}px, ${dy * .5 - 65}px) scale(1.05)`, opacity: 1, offset: .5},
-      {transform: `translate(${dx}px, ${dy}px) scale(.25)`, opacity: .1},
-    ], {duration: 650, easing: 'cubic-bezier(.3,.7,.4,1)'});
-    animation.onfinish = () => { flight.remove(); pulseCart(target); };
-    animation.oncancel = () => flight.remove();
+    if (!step6MotionAllowed() || !photo?.complete || !photo.naturalWidth) return;
+    const r = origin.getBoundingClientRect(), tr = target.getBoundingClientRect();
+    const el = document.createElement('img');
+    el.className = 'flower-cart-flight';
+    el.src = photo.currentSrc || photo.src;
+    el.alt = '';
+    el.setAttribute('aria-hidden', 'true');
+    el.style.left = (r.left+r.width/2-24)+'px';
+    el.style.top = (r.top+r.height/2-26)+'px';
+    document.body.appendChild(el);
+    // Qwen: original quadratic Bezier + original easeInOutQuad, 640 ms.
+    const sx=r.left+r.width/2-24,sy=r.top+r.height/2-26,ex=tr.left+tr.width/2-24,ey=tr.top+tr.height/2-26,cx=(sx+ex)/2,cy=Math.min(sy,ey)-130;
+    const t0=performance.now(),D=640;
+    (function step(t){
+      if(document.hidden){el.remove();return;}
+      const k=Math.min(1,(t-t0)/D),e=k<.5?2*k*k:1-Math.pow(-2*k+2,2)/2;
+      const x=(1-e)*(1-e)*sx+2*(1-e)*e*cx+e*e*ex,y=(1-e)*(1-e)*sy+2*(1-e)*e*cy+e*e*ey;
+      el.style.transform=`translate3d(${x-sx}px,${y-sy}px,0) scale(${1-.62*e}) rotate(${e*22}deg)`;el.style.opacity=k>.85?String((1-k)/.15):'1';
+      if(k<1)requestAnimationFrame(step);else{el.remove();pulseCart(target);}
+    })(t0);
   }
   function onCatalogClick(event) {
     const action = event.target.closest?.('.add-btn, .plus');
@@ -9288,4 +9383,46 @@ document.addEventListener("click", (e) => {
       'Status bar: '+data.statusBar+' / DOM gap: '+data.gap+' px');
   });
   schedule();
+})();
+
+
+/* Botanical Optical Motion 1.0 — Qwen ambient physics (18 petals). */
+(function(){
+  const RM=matchMedia("(prefers-reduced-motion: reduce)");
+  const root=document.documentElement;
+  const active=()=>!RM.matches&&!document.hidden&&root.classList.contains("qwen-exact")&&!root.classList.contains("botanical-messenger-open")&&!root.classList.contains("flower-catalog-preparing");
+  const cv=document.getElementById("qwen-floating-petals"),ctx=cv.getContext("2d");if(!ctx)return;
+  const DPR=Math.min(devicePixelRatio||1,1.75);
+  const COLS=["rgba(232,154,174,.5)","rgba(201,162,232,.45)","rgba(159,224,189,.45)","rgba(242,207,143,.5)","rgba(159,212,232,.4)"];
+  let W=0,H=0,ps=[],raf=null,last=0;
+  function size(){W=innerWidth;H=innerHeight;cv.width=W*DPR;cv.height=H*DPR;cv.style.width=W+"px";cv.style.height=H+"px";ctx.setTransform(DPR,0,0,DPR,0,0)}
+  function make(top){const s=5+Math.random()*7;return{x:Math.random()*W,y:top?-20-Math.random()*60:Math.random()*H,s,vy:13+Math.random()*17,ph:Math.random()*Math.PI*2,fr:.4+Math.random()*.7,amp:14+Math.random()*22,rot:Math.random()*Math.PI*2,vr:(Math.random()-.5)*1.4,c:COLS[Math.floor(Math.random()*COLS.length)]}}
+  function init(){size();const n=12;ps=Array.from({length:n},()=>make(false))}
+  function frame(t){
+    if(!active()){raf=null;return;}
+    raf=requestAnimationFrame(frame);
+    const dt=Math.min(.05,(t-last)/1000||.016);last=t;
+    ctx.clearRect(0,0,W,H);
+    for(const p of ps){
+      p.y+=p.vy*dt;p.ph+=p.fr*dt;p.rot+=p.vr*dt;
+      const x=p.x+Math.sin(p.ph)*p.amp;
+      if(p.y>H+26){Object.assign(p,make(true));continue}
+      ctx.save();ctx.translate(x,p.y);ctx.rotate(p.rot+Math.sin(p.ph)*.4);
+      ctx.beginPath();ctx.moveTo(0,-p.s);
+      ctx.bezierCurveTo(p.s*.95,-p.s*.55,p.s*.95,p.s*.6,0,p.s);
+      ctx.bezierCurveTo(-p.s*.95,p.s*.6,-p.s*.95,-p.s*.55,0,-p.s);
+      ctx.fillStyle=p.c;ctx.fill();ctx.restore();
+    }
+  }
+  function sync(){
+    const on=active();cv.hidden=!on;
+    if(root.classList.contains("optical-background-paused")===on)root.classList.toggle("optical-background-paused",!on);
+    if(!on){if(raf!==null)cancelAnimationFrame(raf);raf=null;}
+    else if(raf===null){last=performance.now();raf=requestAnimationFrame(frame);}
+  }
+  init();sync();
+  addEventListener("resize",()=>{if(W!==innerWidth||H!==innerHeight){init();sync();}},{passive:true});
+  document.addEventListener("visibilitychange",sync);
+  new MutationObserver(sync).observe(root,{attributes:true,attributeFilter:["class"]});
+  if(RM.addEventListener)RM.addEventListener("change",sync);else if(RM.addListener)RM.addListener(sync);
 })();

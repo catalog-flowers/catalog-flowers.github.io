@@ -5977,7 +5977,7 @@ body:has(#loadingScreen.is-finishing) .logo-flower {
 .catalog {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 14px;
   padding-top: 10px;
 }
 
@@ -6913,7 +6913,7 @@ body:has(#loadingScreen.is-finishing) .logo-flower {
 
 @media (max-width: 640px) {
   .catalog {
-    gap: 9px;
+    gap: 14px;
   }
 
   .product-info {
@@ -12243,4 +12243,301 @@ html.botanical-adaptive-compact #checkoutModal #createOrderBtn { font-size: 18px
   html.botanical-adaptive-compact .catalog .product .add-btn { font-size: 15px; letter-spacing: .25px; }
   html.botanical-adaptive-compact #savedOrdersBanner .saved-orders-banner-title { font-size: 15px; }
   html.botanical-adaptive-compact #cartModal > .cart-box { padding-inline: 12px; }
+}
+
+
+/* Botanical Optical Motion 1.0 — approved Step 6 */
+/* Qwen reference: only background and 4 button types. */
+html.qwen-exact {background:#f4f1e4 !important;
+  --jade-btn:linear-gradient(165deg,#ffffff40 0%,#ffffff10 20%,transparent 42%),linear-gradient(180deg,#a5b886 0%,#819b67 23%,#53694b 52%,#354a30 100%);
+  --jade-depth:inset 0 0 0 1px #a6b58c, inset 0 0 0 2px #ffffff40, inset 0 3px 3px #ffffffb3, inset 0 -5px 7px #172b1850, 0 3px 5px #35472d30, 0 6px 10px #35472d25;
+}
+html.qwen-exact body{background:transparent;isolation:isolate}
+html.qwen-exact::before{background:#f4f1e4}
+.qwen-atmo,.qwen-grain{display:none}
+html.qwen-exact .qwen-atmo,html.qwen-exact .qwen-grain{display:block}
+.qwen-atmo{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none}
+.qwen-blob{position:absolute;border-radius:50%;filter:blur(70px);opacity:.55;will-change:transform}
+.qwen-blob.b1{width:52vmax;height:40vmax;left:-14vmax;top:-12vmax;background:radial-gradient(circle,#c9dfae,transparent 70%);animation:drift1 46s ease-in-out infinite alternate}
+.qwen-blob.b2{width:44vmax;height:38vmax;right:-12vmax;top:-6vmax;background:radial-gradient(circle,#e0cbf2,transparent 70%);animation:drift2 58s ease-in-out infinite alternate}
+.qwen-blob.b3{width:46vmax;height:36vmax;right:-8vmax;bottom:-14vmax;background:radial-gradient(circle,#f6dfae,transparent 70%);animation:drift3 52s ease-in-out infinite alternate}
+.qwen-blob.b4{width:30vmax;height:26vmax;left:6vmax;bottom:-10vmax;background:radial-gradient(circle,#cfeaf2,transparent 70%);opacity:.4;animation:drift2 64s ease-in-out infinite alternate-reverse}
+@keyframes drift1{to{transform:translate(9vmax,7vmax) scale(1.15)}}
+@keyframes drift2{to{transform:translate(-8vmax,9vmax) scale(1.12) rotate(8deg)}}
+@keyframes drift3{to{transform:translate(-10vmax,-7vmax) scale(1.2)}}
+.qwen-grain{position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:.05;mix-blend-mode:multiply;
+  background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.6'/%3E%3C/svg%3E")}
+
+html.qwen-exact :is(#openCartBtn,#flowerMiniCartButton,#checkoutBtn,#createOrderBtn,#createLabeledOrderBtn,.catalog .product .add-btn,.flower-purchase .add-btn):not(:disabled):not([aria-busy="true"]) {position:relative;border:1px solid #a6b58c;background:var(--jade-btn)!important;color:#fff;text-shadow:0 1px 2px #20351e80;}
+html.qwen-exact :is(#openCartBtn,#flowerMiniCartButton,#checkoutBtn,#createOrderBtn,#createLabeledOrderBtn,.catalog .product .add-btn,.flower-purchase .add-btn):not(:disabled):not([aria-busy="true"]):not(.pressed):not(:active) {box-shadow:var(--jade-depth)!important;}
+/* Original plus glyph / hit area retained. */
+html.qwen-exact :is(#openCartBtn,#flowerMiniCartButton,#checkoutBtn,#createOrderBtn,#createLabeledOrderBtn):not(:disabled):not([aria-busy="true"])::before,html.qwen-exact .add-btn:not(:disabled)>.qwen-button-reflection{content:"";position:absolute;top:3px;left:6px;right:6px;height:36%;border-radius:12px 12px 45% 45%;background:linear-gradient(180deg,#ffffff80,#ffffff30 45%,transparent);pointer-events:none}
+.qwen-button-reflection{display:none}
+html.qwen-exact .add-btn:not(:disabled)>.qwen-button-reflection{display:block}
+@media(prefers-reduced-motion:reduce){.qwen-blob{animation-duration:.01ms!important;animation-iteration-count:1!important}}
+html.qwen-exact.botanical-messenger-open{background:var(--flower-surface,#fdfcf6)!important}
+html.qwen-exact.botanical-messenger-open .qwen-atmo,html.qwen-exact.botanical-messenger-open .qwen-grain{display:none}
+
+
+/* Qwen Exact · Step 2 — only requested additions */
+
+
+@keyframes productEnterSoft {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(.97);
+    filter: saturate(.92) blur(1px);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.01);
+    filter: saturate(1) blur(0);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: none;
+  }
+}
+
+.product.product-enter {
+  animation: productEnterSoft .55s cubic-bezier(.22,1,.36,1) both;
+  animation-delay: var(--enter-delay, 0ms);
+  transform-origin: 50% 60%;
+  will-change: transform, opacity, filter;
+}
+
+.catalog .product {
+  position: relative;
+  overflow: visible;
+  border: 0 !important;
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(255,255,250,.96), rgba(250,249,241,.98));
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.92),
+    0 3px 8px rgba(53,71,45,.14),
+    0 14px 30px -18px rgba(53,71,45,.38);
+  transition: transform .22s cubic-bezier(.22,1,.36,1), box-shadow .22s ease, background .22s ease;
+  isolation: isolate;
+}
+
+/* Soft Crystal Frame 4px: one restrained hue with an optical bevel. */
+.catalog .product::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 4px;
+  border-radius: inherit;
+  background: linear-gradient(155deg,#d2ddc0 0%,#b5c3a3 32%,#a4b494 72%,#b7c5a5 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  box-shadow: inset 0 1px 1px #ffffffbb, inset 0 -1px 1px #74876544;
+  z-index: 2;
+}
+.catalog .product.in-cart::before {
+  background: linear-gradient(155deg,#f3e5b9 0%,#e0ca8d 32%,#d1b16b 72%,#e1cb94 100%);
+  box-shadow: inset 0 1px 1px #fff9e4bb, inset 0 -1px 1px #a8874b44;
+}
+
+.catalog .product:hover {
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.94),
+    0 6px 14px rgba(53,71,45,.16),
+    0 18px 34px -20px rgba(53,71,45,.42);
+}
+
+.catalog .product-image {
+  width: calc(100% - 4px);
+  margin: 2px 2px 0;
+  aspect-ratio: 1;
+  border-radius: 14px 14px 11px 11px;
+  overflow: hidden;
+  box-shadow:
+    inset 0 0 0 1px rgba(255,255,255,.55),
+    0 2px 6px rgba(53,71,45,.08);
+}
+
+.catalog .product-image img,
+.catalog .product-image img.loaded {
+  border-radius: 14px 14px 11px 11px;
+}
+
+.catalog .product.in-cart {
+  background: linear-gradient(180deg, rgba(255,252,242,.98), rgba(255,248,230,.98));
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.95),
+    0 4px 10px rgba(114,84,25,.14),
+    0 16px 32px -20px rgba(159,113,36,.36);
+}
+
+/* The number sits inside the rounded photograph, not on the outer frame. */
+.catalog .product .product-title > .flower-product-number {
+  top: 4px;
+  left: 4px;
+  border-top-left-radius: 14px;
+  z-index: 3;
+}
+.catalog .product.in-cart::after {
+  right: 8px;
+  top: 8px;
+  z-index: 3;
+}
+
+/* Slightly tighter card interior to preserve proportions after adding frame */
+.product-info { padding: 8px 8px 6px; }
+.catalog .product > .product-right { padding: 0 8px 10px; }
+
+@media (hover: none) and (pointer: coarse) {
+  .catalog .product:active {
+    transform: translateY(1px) scale(.992);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .product.product-enter,
+  .catalog .product {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+
+/* Qwen original flight dimensions. Existing cart flower celebration untouched. */
+.flower-cart-flight{width:48px;height:52px;transform-origin:center;}
+#qwen-floating-petals{position:fixed;inset:0;z-index:-1;pointer-events:none;}
+#qwen-floating-petals[hidden]{display:none!important;}
+@media(prefers-reduced-motion:reduce){#qwen-floating-petals{display:none!important;}}
+
+
+/* Crystal Depth: only lighting and shadows; all geometry stays as in Step 4. */
+.catalog .product, .catalog .product:hover,
+.catalog .product.in-cart, .catalog .product.in-cart:hover {
+  box-shadow: inset 0 1px 0 #fffffff0,
+    inset 0 -2px 2px #81906d1a,
+    0 2px 3px #3e503b26,
+    0 8px 14px -8px #3d4c3655;
+}
+.catalog .product::before {
+  box-shadow: inset 0 1px 1px #ffffffed,
+    inset 1px 0 1px #ffffff9e,
+    inset 0 -2px 2px #53694b55,
+    inset -1px 0 1px #53694b28;
+}
+.catalog .product.in-cart::before {
+  box-shadow: inset 0 1px 1px #fff9e4ed,
+    inset 1px 0 1px #fff9e4a6,
+    inset 0 -2px 2px #98743a55,
+    inset -1px 0 1px #98743a28;
+}
+
+
+/* Keep the 4px frame, its gradients and depth. One clipping surface for the photo.
+   1px overlap under the inner rim on all three edges; compensate height below. */
+.catalog .product .product-image {
+  width:calc(100% - 2px);
+  margin:1px 1px -1px;
+  border-radius:14px 14px 11px 11px;
+  box-shadow:none;
+}
+.catalog .product .product-image img,
+.catalog .product .product-image img.loaded {border-radius:0;}
+/* Rim-only, short-lived overlay. Never covers the photograph or controls. */
+.catalog .product .step6-rim-effect {
+  position:absolute; inset:0; padding:4px; border-radius:inherit;
+  pointer-events:none; z-index:2;
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  -webkit-mask-composite:xor;
+  mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  mask-composite:exclude;
+}
+.catalog .product .step6-rim-flash {
+  background:linear-gradient(125deg,transparent 35%,#fffdf4dc 49%,#fff3c994 53%,transparent 65%) 130% 50% / 250% 100% no-repeat;
+  animation:step6CrystalFlash 560ms ease-in-out both;
+}
+@keyframes step6CrystalFlash {
+  0% {background-position:130% 50%;opacity:0;}
+  18%,70% {opacity:.85;}
+  100% {background-position:-30% 50%;opacity:0;}
+}
+.catalog .product .step6-rim-return {
+  background:linear-gradient(155deg,#f3e5b9 0%,#e0ca8d 32%,#d1b16b 72%,#e1cb94 100%);
+  box-shadow:inset 0 1px 1px #fff9e4ed,inset 1px 0 1px #fff9e4a6,inset 0 -2px 2px #98743a55,inset -1px 0 1px #98743a28;
+  animation:step6GlassReturn 300ms ease-out both;
+}
+@keyframes step6GlassReturn {from{opacity:1}to{opacity:0}}
+/* Use the existing confirmed click/press lifecycle. No touchmove listeners. */
+@media (hover:none) and (pointer:coarse) {
+  .catalog .product:active:not(.pressed) {transform:none;}
+  .catalog .product.pressed {transform:translateY(1px) scale(.985);filter:none;transition:transform 110ms ease-out;}
+}
+/* Focus illumination; no changes to field geometry, keyboard, validation. */
+.header .search-box:focus-within {outline:2px solid #a6b58caa;outline-offset:1px;}
+.checkout-box .checkout-field:not(.has-error)>input:focus:not(.input-error),
+.order-label-input:focus,
+.restore-order-sheet input:focus:not(.input-error),
+.order-chat-composer textarea:focus {outline:2px solid #a6b58caa;outline-offset:1px;}
+/* The original Rose Glass banner is unchanged at rest. */
+#savedOrdersBanner {position:relative;}
+#savedOrdersBanner .step6-message-light {
+  position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:1;
+  background:linear-gradient(115deg,transparent 36%,#ffffff72 49%,#fff3d436 55%,transparent 66%) 130% 50% / 240% 100% no-repeat;
+  animation:step6MessageSweep 1050ms ease-in-out both;
+}
+@keyframes step6MessageSweep {0%{background-position:130% 50%;opacity:0}20%,65%{opacity:.9}100%{background-position:-30% 50%;opacity:0}}
+#savedOrdersCount.step6-message-pop {animation:step6MessagePop 380ms cubic-bezier(.22,1,.36,1) both;}
+@keyframes step6MessagePop {0%,100%{transform:scale(1)}42%{transform:scale(1.25)}78%{transform:scale(.97)}}
+@media(prefers-reduced-motion:reduce){.step6-rim-effect,.step6-message-light{display:none!important}.catalog .product.pressed{transform:none!important}#savedOrdersCount.step6-message-pop{animation:none!important}}
+
+/* Production guards — no change to the approved colours, geometry or visible motion. */
+html.optical-background-paused .qwen-blob,
+html.flower-catalog-preparing .qwen-blob {animation-play-state:paused;}
+@supports not ((mask-composite: exclude) or (-webkit-mask-composite: xor)) {
+  .catalog .product::before {padding:0; background:none; border:4px solid #b5c3a3;}
+  .catalog .product.in-cart::before {background:none; border-color:#d1b16b;}
+}
+
+
+
+/* Botanical Cart Polish 1.1 — optical number seam and cart line presentation only. */
+/* Let the number extend 1px below the frame: the bevel masks the join.
+   Same number width, height, colours and photo dimensions. */
+.catalog .product .product-title > .flower-product-number {
+  top:3px; left:3px; border-top-left-radius:12px;
+}
+.catalog .product::before { z-index:4; }
+.catalog .product .step6-rim-effect { z-index:5; }
+/* Cart: one clipped thumbnail, title/number and a live line subtotal. */
+#cartModal .cart-item-main { gap:8px; align-items:center; }
+#cartModal .cart-item-thumb {
+  position:relative; flex:0 0 42px; width:42px; height:42px;
+  border-radius:10px; overflow:hidden; background:#e7ecdd;
+  box-shadow:0 1px 3px #35472d24;
+}
+#cartModal .cart-item-thumb .cart-item-image {
+  display:block; width:100%; height:100%; object-fit:cover; border-radius:0;
+}
+#cartModal .cart-item-thumb::after {
+  content:""; position:absolute; inset:0; border-radius:inherit;
+  box-shadow:inset 0 0 0 1px #a6b58c40;
+  pointer-events:none;
+}
+#cartModal .cart-item-copy { flex:1 1 auto; min-width:0; }
+#cartModal .cart-item-title { line-height:1.18; overflow-wrap:anywhere; }
+#cartModal .cart-item-title > .flower-product-number {
+  min-width:26px; padding:1px 5px; border-radius:7px;
+  font-size:.9em; line-height:1.12; vertical-align:baseline;
+}
+#cartModal .cart-item-cost {
+  margin-top:4px; font-size:12px; line-height:1.22;
+  letter-spacing:0; font-weight:600; color:var(--flower-muted);
+  font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+#cartModal .cart-item-cost strong { font-weight:800; }
+@media (max-width:380px) {
+  #cartModal .cart-item-main { gap:6px; }
+  #cartModal .cart-item-thumb { flex-basis:36px; width:36px; height:36px; }
+  #cartModal .cart-item-cost { font-size:11.5px; }
 }

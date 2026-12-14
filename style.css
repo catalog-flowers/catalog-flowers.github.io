@@ -12536,5 +12536,57 @@ html.flower-catalog-preparing .qwen-blob {animation-play-state:paused;}
   #cartModal .cart-item-cost { font-size:11.5px; }
 }
 
-/* Botanical Air Reveal 1.1 — full rounding of the detail photo only. */
-#popupImage.popup-image { border-radius: calc(var(--radius-lg) - 2px); }
+/* Botanical Search Polish 1.0 — separate the photo from the window edge.
+   A real 4px inset makes the four rounded corners visible; badges stay on the photo. */
+#popup #popupImage.popup-image {
+  width:calc(100% - 8px); margin:4px 4px 0; border-radius:14px;
+  align-self:center;
+}
+#popup .popup-title > .flower-product-number {
+  top:4px; left:4px; border-top-left-radius:14px;
+}
+/* The global celebration canvas rule must not lift ambient petals over modals. */
+#qwen-floating-petals { z-index:-1 !important; }
+
+/* Compact porcelain empty state. All existing search/filter handlers remain. */
+#catalogEmpty {
+  box-sizing:border-box; width:calc(100% - 20px); max-width:440px;
+  min-height:0; margin:14px auto 100px; padding:24px 18px 26px;
+  gap:10px; border:1px solid #b5c3a3; border-radius:24px;
+  background:var(--flower-polished-porcelain);
+  box-shadow:inset 0 0 0 2px #ffffffbb,inset 0 2px 3px #ffffffde,
+    inset 0 -3px 5px #81906d1a,0 3px 8px #35472d20,0 12px 24px -16px #45584055;
+  color:var(--flower-text);
+}
+#catalogEmpty[hidden] {display:none!important;}
+#catalogEmpty .catalog-empty-icon {
+  display:grid;place-items:center;box-sizing:border-box;
+  width:64px;height:64px;border:1px solid #b5c3a3;border-radius:22px;
+  margin:0 0 3px;color:#53694b;
+  background:radial-gradient(ellipse at 24% 14%,#fffff9 0%,transparent 55%),
+    linear-gradient(155deg,#f3f5e6,#dbe6ca 68%,#b5c3a3);
+  box-shadow:inset 0 0 0 2px #ffffffa6,inset 0 3px 3px #ffffffd9,
+    inset 0 -3px 4px #53694b25,0 3px 6px #35472d25;
+}
+#catalogEmpty .catalog-empty-icon svg {display:block;filter:drop-shadow(0 1px 0 #ffffffc0);}
+#catalogEmptyTitle {font-size:21px;line-height:1.2;font-weight:800;letter-spacing:0;}
+#catalogEmptyText {font-size:14px;line-height:1.45;max-width:260px;color:var(--flower-muted);}
+#catalogEmpty #resetCatalogFilters {
+  position:relative;overflow:hidden;min-height:44px;min-width:166px;margin-top:5px;
+  padding:10px 18px;border:0;border-radius:15px;
+  background:var(--flower-polished-jade);box-shadow:var(--flower-polished-jade-depth);
+  color:#fff;font-size:15px;font-weight:800;text-shadow:0 1px 2px #20351e80;
+}
+#catalogEmpty #resetCatalogFilters::before {
+  content:"";position:absolute;top:3px;left:6px;right:6px;height:36%;
+  border-radius:12px 12px 45% 45%;pointer-events:none;
+  background:linear-gradient(180deg,#ffffff80,#ffffff30 45%,transparent);
+}
+#catalogEmpty #resetCatalogFilters:active {transform:translateY(1px);}
+#catalogEmpty #resetCatalogFilters:focus-visible {outline:2px solid #53694b;outline-offset:3px;}
+@media (max-width:359px) {
+  #catalogEmpty {padding:20px 14px 22px;gap:8px;}
+}
+@media (prefers-reduced-motion:reduce) {
+  #catalogEmpty #resetCatalogFilters:active {transform:none;}
+}

@@ -3406,14 +3406,12 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
       press(card);
       lockBody();
 
-      setTimeout(revealProductPopup, 100);
-
-
       document.getElementById("popupTitle").textContent = product.title;
 
       document.getElementById("popupDescription").textContent =
         product.description;
       window.FlowerUI?.openProduct(product, card);
+      revealProductPopup();
     });
 
     const img = card.querySelector(".product-image img");

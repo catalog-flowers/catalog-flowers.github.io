@@ -949,12 +949,12 @@ body {
 .cart-item {
   justify-content: space-between;
   align-items: center;
-  padding: 16px 0;
-  gap: 12px;
+  padding: 10px 0;
+  gap: 2px;
   border-bottom: 1px solid #ece6da;
   font-weight: 700;
   line-height: 1.1;
-  letter-spacing: 0.6px;
+  letter-spacing: 0.4px;
 }
 
 .cart-items {
@@ -12229,7 +12229,7 @@ html.botanical-adaptive-compact #flowerMiniCartButton { font-size: 18px; min-hei
 html.botanical-adaptive-compact #cartModal > .cart-box { padding: 16px; }
 html.botanical-adaptive-compact #cartModal .cart-title { font-size: 24px; }
 html.botanical-adaptive-compact #cartModal .cart-item { padding-block: 9px; gap: 8px; }
-html.botanical-adaptive-compact #cartModal .cart-item-title { font-size: 14.5px; line-height: 1.18; letter-spacing: .1px; }
+html.botanical-adaptive-compact #cartModal .cart-item-title { font-size: 14.5px; line-height: 1.28; letter-spacing: .1px; }
 html.botanical-adaptive-compact #cartModal .cart-footer { padding: 10px 12px; margin-top: 12px; gap: 10px; }
 html.botanical-adaptive-compact #cartFooterPrice { font-size: 24px; }
 html.botanical-adaptive-compact #cartModal #checkoutBtn { font-size: 16px; width: clamp(118px, 35vw, 140px); height: 48px; min-height: 44px; }
@@ -12282,29 +12282,23 @@ html.qwen-exact.botanical-messenger-open .qwen-atmo,html.qwen-exact.botanical-me
 /* Qwen Exact · Step 2 — only requested additions */
 
 
+/* Botanical Air Reveal 1.1 — Qwen movement, without animated filters. */
 @keyframes productEnterSoft {
   from {
     opacity: 0;
     transform: translateY(16px) scale(.97);
-    filter: saturate(.92) blur(1px);
-  }
-  65% {
-    opacity: 1;
-    transform: translateY(-3px) scale(1.01);
-    filter: saturate(1) blur(0);
   }
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
-    filter: none;
   }
 }
 
 .product.product-enter {
   animation: productEnterSoft .55s cubic-bezier(.22,1,.36,1) both;
   animation-delay: var(--enter-delay, 0ms);
-  transform-origin: 50% 60%;
-  will-change: transform, opacity, filter;
+  transform-origin: center;
+  will-change: transform, opacity;
 }
 
 .catalog .product {
@@ -12525,7 +12519,7 @@ html.flower-catalog-preparing .qwen-blob {animation-play-state:paused;}
   pointer-events:none;
 }
 #cartModal .cart-item-copy { flex:1 1 auto; min-width:0; }
-#cartModal .cart-item-title { line-height:1.18; overflow-wrap:anywhere; }
+#cartModal .cart-item-title { line-height:1.28; overflow-wrap:anywhere; }
 #cartModal .cart-item-title > .flower-product-number {
   min-width:26px; padding:1px 5px; border-radius:7px;
   font-size:.9em; line-height:1.12; vertical-align:baseline;
@@ -12541,3 +12535,6 @@ html.flower-catalog-preparing .qwen-blob {animation-play-state:paused;}
   #cartModal .cart-item-thumb { flex-basis:36px; width:36px; height:36px; }
   #cartModal .cart-item-cost { font-size:11.5px; }
 }
+
+/* Botanical Air Reveal 1.1 — full rounding of the detail photo only. */
+#popupImage.popup-image { border-radius: calc(var(--radius-lg) - 2px); }

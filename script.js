@@ -4399,23 +4399,37 @@ checkoutModal.addEventListener("click", (e) => {
 
 });
 
-popup.addEventListener("click", (e) => {
-  if (e.target === popup && !popupBox.classList.contains("modal-hide")) {
+// Botanical Smooth Exit 1.0 — close the entire overlay as one visual layer.
+function closeProductPopup() {
+  if (!isDialogVisible(popup) || popup.classList.contains("popup-closing")) return;
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  let fallback = null;
+  let finished = false;
+  function finish() {
+    if (finished) return;
+    finished = true;
+    if (fallback !== null) clearTimeout(fallback);
+    popup.removeEventListener("transitionend", onEnd);
+    popup.style.display = "none";
+    popup.classList.remove("popup-closing");
     clearPopupEntrance();
-    popupBox.classList.add("modal-hide");
-
-    requestAnimationFrame(() => {
-      setTimeout(() => {
-        popup.style.display = "none";
-        window.FlowerUI?.closeProduct?.();
-        document.getElementById("popupImage")?.removeAttribute("src");
-        unlockBody();
-        scheduleCatalogWindow();
-
-        popupBox.classList.remove("modal-hide");
-      }, 200);
-    });
+    window.FlowerUI?.closeProduct?.();
+    document.getElementById("popupImage")?.removeAttribute("src");
+    unlockBody();
+    scheduleCatalogWindow();
+    popupBox.classList.remove("modal-hide");
   }
+  function onEnd(event) {
+    if (event.target === popup && event.propertyName === "opacity") finish();
+  }
+  if (reduced) { finish(); return; }
+  // Retain the current entrance animation if interrupted, avoiding a transform jump.
+  popup.addEventListener("transitionend", onEnd);
+  popup.classList.add("popup-closing");
+  fallback = setTimeout(finish, 180);
+}
+popup.addEventListener("click", (e) => {
+  if (e.target === popup) closeProductPopup();
 });
 const receivingMethodField = document.getElementById("receivingMethodField");
 const receivingPickup = document.getElementById("receivingPickup");
@@ -5789,21 +5803,7 @@ receivingCity.addEventListener("input", () => {
   }
 });
 
-document.getElementById("popupBack").onclick = () => window.FlowerUI.afterPanelPress(document.getElementById("popupBack"), () => {
-  if (!isDialogVisible(popup) || popupBox.classList.contains("modal-hide")) return;
-  clearPopupEntrance();
-  popupBox.classList.add("modal-hide");
-
-  setTimeout(() => {
-    popup.style.display = "none";
-    window.FlowerUI?.closeProduct?.();
-    document.getElementById("popupImage")?.removeAttribute("src");
-    unlockBody();
-    scheduleCatalogWindow();
-
-    popupBox.classList.remove("modal-hide");
-  }, 200);
-});
+document.getElementById("popupBack").onclick = closeProductPopup;
 
 catalog.innerHTML = `
 

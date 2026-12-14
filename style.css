@@ -12606,3 +12606,12 @@ html.flower-catalog-preparing .qwen-blob {animation-play-state:paused;}
   #popup .popup-box.modal-open-soft:not(.modal-hide) { animation:none; }
   #popup .popup-box { transition:none; }
 }
+
+/* Botanical Smooth Exit 1.0 — fade the panel, arrow, dimming and blur together. */
+#popup.popup-closing {
+  opacity:0;
+  transition:opacity 140ms ease-out;
+}
+@media (prefers-reduced-motion:reduce) {
+  #popup.popup-closing {transition:none;}
+}

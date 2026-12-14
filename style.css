@@ -3984,22 +3984,6 @@ input:focus-visible,
   display: block;
 }
 
-@keyframes productEnterSoft {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.product.product-enter {
-  animation: productEnterSoft 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
-  animation-delay: var(--enter-delay, 0ms);
-}
 
 .back-to-top {
   position: fixed;
@@ -4067,10 +4051,6 @@ input:focus-visible,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .product.product-enter {
-    animation: none;
-  }
-
   .back-to-top {
     transition: none;
   }
@@ -11794,8 +11774,6 @@ body {
 .catalog.catalog-smart-render { overflow-anchor: none; }
 .catalog-smart-spacer { grid-column: 1 / -1; width: 100%; min-width: 0; pointer-events: none; }
 .catalog-smart-spacer[hidden] { display: none !important; }
-/* Avoid keeping a compositor animation layer alive on previously entered cards. */
-.catalog-smart-render .product.product-enter { animation-fill-mode: backwards; }
 /* No fade from blank when a cached photograph enters the viewport. */
 .catalog-smart-render .product-image img.loaded { transition: none; }
 /* If a fast fling outruns the network, keep the existing floral fallback
@@ -12277,23 +12255,6 @@ html.qwen-exact.botanical-messenger-open .qwen-atmo,html.qwen-exact.botanical-me
 
 
 /* Botanical Air Reveal 1.1 — Qwen movement, without animated filters. */
-@keyframes productEnterSoft {
-  from {
-    opacity: 0;
-    transform: translateY(16px) scale(.97);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-.product.product-enter {
-  animation: productEnterSoft .55s cubic-bezier(.22,1,.36,1) both;
-  animation-delay: var(--enter-delay, 0ms);
-  transform-origin: center;
-  will-change: transform, opacity;
-}
 
 .catalog .product {
   position: relative;
@@ -12385,7 +12346,6 @@ html.qwen-exact.botanical-messenger-open .qwen-atmo,html.qwen-exact.botanical-me
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .product.product-enter,
   .catalog .product {
     animation: none !important;
     transition: none !important;
@@ -12546,6 +12506,7 @@ html.flower-catalog-preparing .qwen-blob {animation-play-state:paused;}
    A real 4px inset makes the four rounded corners visible; badges stay on the photo. */
 #popup #popupImage.popup-image {
   width:calc(100% - 8px); margin:4px 4px 0; border-radius:14px;
+  aspect-ratio:1 / 1; object-fit:cover;
   align-self:center;
 }
 #popup .popup-title > .flower-product-number {
@@ -12598,13 +12559,29 @@ html.flower-catalog-preparing .qwen-blob {animation-play-state:paused;}
   #catalogEmpty #resetCatalogFilters:active {transform:none;}
 }
 
-/* Keep the original 520ms spring entrance; no filter or extra layer. */
-#popup .popup-box.modal-open-soft:not(.modal-hide) {
-  animation:popupSoft .32s cubic-bezier(.22,1,.36,1) both;
+/* Botanical Smooth Entrance 1.0 — one shared fade, one gentle transform.
+   No spring overshoot, no filter animation, no first-frame geometry flash. */
+#popup.popup-preparing {
+  opacity:0;
+  transition:none;
+  pointer-events:none;
 }
+#popup.popup-preparing > .popup-box {
+  transform:translate3d(0,8px,0) scale(.97);
+  transition:none;
+}
+#popup.popup-opening {
+  opacity:1;
+  transition:opacity 320ms cubic-bezier(.22,1,.36,1);
+}
+#popup.popup-opening > .popup-box {
+  transform:translate3d(0,0,0) scale(1);
+  transition:transform 320ms cubic-bezier(.22,1,.36,1);
+}
+#popup > .popup-box { animation:none; }
 @media (prefers-reduced-motion:reduce) {
-  #popup .popup-box.modal-open-soft:not(.modal-hide) { animation:none; }
-  #popup .popup-box { transition:none; }
+  #popup.popup-preparing > .popup-box { transform:none; }
+  #popup.popup-opening, #popup.popup-opening > .popup-box, #popup > .popup-box {transition:none;}
 }
 
 /* Botanical Smooth Exit 1.0 — fade the panel, arrow, dimming and blur together. */

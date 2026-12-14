@@ -406,8 +406,20 @@ function flowerPhotoFallback(img, original, placeholder) {
 (() => {
   let category = '', subtype = '', currentProducts = [], activeCard = null, purchaseObserver = null;
   let popupPhotoGeneration = 0, popupPhotoLoader = null;
+  let popupPhotoUpgrade = null, popupPhotoEntranceReady = false;
+  function flushPopupPhotoUpgrade() {
+    if (!popupPhotoUpgrade || $('popup').classList.contains('popup-closing')) return;
+    const upgrade = popupPhotoUpgrade;
+    popupPhotoUpgrade = null;
+    if (upgrade.generation === popupPhotoGeneration) $('popupImage').src = upgrade.src;
+  }
+  function finishProductEntrance() {
+    popupPhotoEntranceReady = true;
+    flushPopupPhotoUpgrade();
+  }
   function cancelPopupPhoto() {
     popupPhotoGeneration++;
+    popupPhotoUpgrade = null; popupPhotoEntranceReady = false;
     if (popupPhotoLoader) { popupPhotoLoader.onload = popupPhotoLoader.onerror = null; popupPhotoLoader.removeAttribute('src'); popupPhotoLoader = null; }
   }
   const $ = id => document.getElementById(id);
@@ -584,8 +596,10 @@ function flowerPhotoFallback(img, original, placeholder) {
       loader.onload = async () => {
         if (typeof loader.decode === 'function') await loader.decode().catch(() => undefined);
         if (generation !== popupPhotoGeneration) return;
-        image.src = medium;
+        popupPhotoUpgrade = {generation, src:medium};
         popupPhotoLoader = null;
+        // Never replace a visible photo in the middle of the entrance.
+        if (popupPhotoEntranceReady) flushPopupPhotoUpgrade();
       };
       loader.onerror = () => { if (generation === popupPhotoGeneration) popupPhotoLoader = null; };
       loader.src = medium;
@@ -662,7 +676,7 @@ function flowerPhotoFallback(img, original, placeholder) {
       event.preventDefault(); event.target.click();
     }
   });
-  window.FlowerUI = { renderCategories, formatTileTitle, openProduct, openData, afterPanelPress,
+  window.FlowerUI = { renderCategories, formatTileTitle, openProduct, openData, afterPanelPress, flushPopupPhotoUpgrade, finishProductEntrance,
     closeProduct: () => { cancelPopupPhoto(); purchaseObserver?.disconnect(); purchaseObserver = null; activeCard = null; },
     matches: card => (!category || card.dataset.flowerCategory === category) && (!subtype || card.dataset.flowerSubtype === subtype),
     matchesProduct: product => (!category || product.category === category) && (!subtype || product.subtype === subtype),
@@ -1710,16 +1724,47 @@ const popup = document.getElementById("popup");
 
 const popupBox = document.querySelector(".popup-box");
 
-// Botanical Popup Smooth 1.0 — time the entrance from the visible frame.
-let popupEntranceTimer = null;
+// Botanical Smooth Entrance 1.0 — prepare geometry before the first visible frame.
+let popupEntranceTimer = null, popupEntranceFrame = null;
 function clearPopupEntrance() {
   if (popupEntranceTimer !== null) clearTimeout(popupEntranceTimer);
-  popupEntranceTimer = null;
+  if (popupEntranceFrame !== null) cancelAnimationFrame(popupEntranceFrame);
+  popupEntranceTimer = popupEntranceFrame = null;
+  popup.classList.remove("popup-preparing", "popup-opening");
   popupBox.classList.remove("modal-open-soft");
 }
-popupBox.addEventListener("animationend", event => {
-  if (event.target === popupBox && event.animationName === "popupSoft") clearPopupEntrance();
+function finishPopupEntrance() {
+  if (!popup.classList.contains("popup-opening") || popup.classList.contains("popup-closing")) return;
+  clearPopupEntrance();
+  window.FlowerUI?.finishProductEntrance?.();
+}
+popup.addEventListener("transitionend", event => {
+  if (event.target === popup && event.propertyName === "opacity") finishPopupEntrance();
 });
+function revealProductPopup() {
+  clearPopupEntrance();
+  popup.classList.add("popup-preparing");
+  popup.style.display = "flex";
+  popupBox.scrollTop = 0;
+  catalogPopupPending = false;
+  // Allow the existing mobile viewport/focus observers to settle before revealing.
+  popupEntranceFrame = requestAnimationFrame(() => {
+    popupEntranceFrame = requestAnimationFrame(() => {
+      popupEntranceFrame = null;
+      if (!isDialogVisible(popup) || popup.classList.contains("popup-closing")) return;
+      window.FlowerUI?.flushPopupPhotoUpgrade?.();
+      // Commit the initial transparent state and final geometry in this frame.
+      void popup.offsetWidth;
+      if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+        clearPopupEntrance();
+        window.FlowerUI?.finishProductEntrance?.();
+        return;
+      }
+      popup.classList.replace("popup-preparing", "popup-opening");
+      popupEntranceTimer = setTimeout(finishPopupEntrance, 700);
+    });
+  });
+}
 
 const cartBox = document.querySelector(".cart-box");
 
@@ -1807,7 +1852,7 @@ function syncDialogAccessibility() {
       // Do not steal focus if the user already tapped a field during opening.
       if ((topDialog === checkoutModal || topDialog === cartModal) && topDialog.contains(document.activeElement)) return;
       const target = getPreferredDialogFocus(topDialog);
-      if (topDialog === checkoutModal || topDialog === cartModal) target?.focus({preventScroll:true});
+      if (topDialog === checkoutModal || topDialog === cartModal || topDialog === popup) target?.focus({preventScroll:true});
       else target?.focus();
     });
     return;
@@ -1821,7 +1866,8 @@ function syncDialogAccessibility() {
       const target = returnTarget && document.contains(returnTarget)
         ? returnTarget
         : fallback;
-      target?.focus();
+      if (previousDialog === popup) target?.focus({preventScroll:true});
+      else target?.focus();
     });
   }
 }
@@ -2061,17 +2107,6 @@ function opticalRenderIncomingMotion(banner,count) {
   }
   if(animate && step6MotionAllowed()) step6MessageTouch(banner,count);
 }
-// Limit the reveal to the first visible batch, not virtualized scroll batches.
-function opticalRevealAfterPreparation() {
-  if (!step6MotionAllowed()) return;
-  Array.from(catalog.querySelectorAll('.product')).slice(0,10).forEach((card,i)=>{
-    card.classList.remove('product-enter');
-    card.style.setProperty('--enter-delay',i*42+'ms');
-    card.classList.add('product-enter');
-  });
-}
-
-
 function getCatalogProductsFromResponse(data) {
   const rows = Array.isArray(data) ? data : Array.isArray(data?.products) ? data.products : null;
   const placeholder = window.FlowerPrototype?.isOnline && window.FlowerPrototype.photoPlaceholder;
@@ -2872,7 +2907,6 @@ let catalogColumns = 2, catalogRowGap = 9, catalogEstimate = 320;
 let catalogRowHeights = new Map(), catalogCards = new Map();
 let catalogTopSpacer = null, catalogBottomSpacer = null;
 let catalogLayoutWidth = 0, catalogLastScroll = 0, catalogRenderFrame = 0;
-let catalogAnimateInitial = true;
 let catalogPriorityStart = 0, catalogPriorityEnd = 8;
 let catalogPopupPending = false;
 const catalogSizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
@@ -3007,7 +3041,6 @@ function mountCatalogWindow(startRow, endRow, preserve = true) {
     const delta = anchor.getBoundingClientRect().top - anchorTop;
     if (Math.abs(delta) > 2) window.scrollBy({top: delta, behavior:'auto'});
   }
-  catalogAnimateInitial = false;
 }
 function windowForCatalogRow(row, before, after) {
   const total = catalogRowCount();
@@ -3061,7 +3094,7 @@ function resetCatalogTiles(selection, viewport = null) {
   catalogTopSpacer = makeCatalogSpacer(); catalogBottomSpacer = makeCatalogSpacer();
   catalog.classList.add('catalog-smart-render');
   catalog.replaceChildren(catalogTopSpacer, catalogBottomSpacer);
-  if (!selection.length) { catalogAnimateInitial = false; catalogWindowStart = catalogWindowEnd = 0; return; }
+  if (!selection.length) { catalogWindowStart = catalogWindowEnd = 0; return; }
   const anchorIndex = viewport?.productId ? selection.findIndex(p => String(p.id) === viewport.productId) : -1;
   const anchorRow = anchorIndex >= 0 ? Math.floor(anchorIndex / catalogColumns) : 0;
   const screenRows = Math.max(2, Math.ceil(innerHeight / catalogEstimate));
@@ -3109,9 +3142,6 @@ function scheduleCatalogWindow() {
   catalogRenderFrame = requestAnimationFrame(() => { catalogRenderFrame = 0; appendCatalogBatchIfNear(true); });
 }
 window.addEventListener('resize', scheduleCatalogWindow, {passive:true});
-catalog.addEventListener('animationend', event=>{
-  if(event.animationName==='productEnterSoft')event.target.classList.remove('product-enter');
-});
 
 function createCatalogCards(start, end) {
   const displayedProducts = catalogRenderedProducts.slice(start, end);
@@ -3124,11 +3154,6 @@ function createCatalogCards(start, end) {
     const card = document.createElement("div");
 
     card.className = "product";
-
-    if (catalogAnimateInitial && offset < 10 && step6MotionAllowed()) {
-      card.classList.add("product-enter");
-      card.style.setProperty("--enter-delay", offset * 42 + "ms");
-    }
 
     card.dataset.productId = String(product.id);
     card.dataset.smartIndex = String(productIndex);
@@ -3381,14 +3406,7 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
       press(card);
       lockBody();
 
-      setTimeout(() => {
-        clearPopupEntrance();
-        popupBox.classList.add("modal-open-soft");
-        popup.style.display = "flex";
-        catalogPopupPending = false;
-        // Fallback for reduced motion / browsers without animationend.
-        popupEntranceTimer = setTimeout(clearPopupEntrance, 700);
-      }, 100);
+      setTimeout(revealProductPopup, 100);
 
 
       document.getElementById("popupTitle").textContent = product.title;
@@ -4422,8 +4440,8 @@ function closeProductPopup() {
   function onEnd(event) {
     if (event.target === popup && event.propertyName === "opacity") finish();
   }
-  if (reduced) { finish(); return; }
-  // Retain the current entrance animation if interrupted, avoiding a transform jump.
+  if (reduced || popup.classList.contains("popup-preparing")) { finish(); return; }
+  // Retain the current entrance transform if interrupted, avoiding a jump.
   popup.addEventListener("transitionend", onEnd);
   popup.classList.add("popup-closing");
   fallback = setTimeout(finish, 180);
@@ -5890,7 +5908,6 @@ loadCatalogData()
     const finishPreparation = () => {
       window.BotanicalPerf?.mark("overlayClosedMs", performance.now());
       loadingScreen?.remove();
-      if (!recoveredScroll) opticalRevealAfterPreparation();
       resumePendingFlowerOrder(true);
       if (!loadingScreen) warmRemainingProductImages();
       if (initialCatalogLoadSource === 'fresh-cache') void refreshCatalogInBackground();
@@ -6081,7 +6098,6 @@ function applyProductSearch() {
     selection.every((product, index) => product === catalogRenderedProducts[index]);
   if (!sameSelection) {
     try { sessionStorage.removeItem(SMART_SCROLL_KEY); } catch {}
-    catalogAnimateInitial = true; // changed search/category only
     resetCatalogTiles(selection);
   }
 

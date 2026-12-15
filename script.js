@@ -6032,10 +6032,10 @@ loadCatalogData()
       return;
     }
 
-    if (initialCatalogLoadSource === "fresh-cache") {
-      catalogReady = true;
+    if (initialCatalogLoadSource === "network") {
       catalogLastSuccessfulRefreshAt = Date.now();
     }
+    if (initialCatalogLoadSource === "fresh-cache") catalogReady = true;
 
     const recoveredScroll = recoverSmartCatalogScroll();
     if (recoveredScroll && !document.hidden) await Promise.race([
@@ -6073,7 +6073,6 @@ loadCatalogData()
     if (document.querySelector(".header")?.classList.contains("season-closed")) return;
     updateCart();
     catalogReady = true;
-    catalogLastSuccessfulRefreshAt = Date.now();
 
     const loadingFlower = document.getElementById("loadingFlower");
     const loadingScreen = document.getElementById("loadingScreen");
@@ -6083,7 +6082,10 @@ loadCatalogData()
       loadingScreen?.remove();
       resumePendingFlowerOrder(true);
       if (!loadingScreen) warmRemainingProductImages();
-      if (initialCatalogLoadSource === 'fresh-cache') void refreshCatalogInBackground();
+      // A startup event may already have applied fresh data while the overlay was visible.
+      if (initialCatalogLoadSource === "fresh-cache" && !catalogLastSuccessfulRefreshAt) {
+        void refreshCatalogInBackground();
+      }
     };
     // Один PNG: дыхание через CSS, перелёт через transform без смены src.
     if (!loadingScreen) { finishPreparation(); return; }
@@ -6149,6 +6151,7 @@ async function refreshCatalogInBackground({ minimumAge = 0 } = {}) {
     if (deferCatalogRefreshWhileChatOpen()) return null;
 
     if (isSeasonClosedResponse(data)) {
+      catalogLastSuccessfulRefreshAt = Date.now();
       catalogReady = false;
       showCatalogSeasonClosed();
       return null;
@@ -6164,6 +6167,7 @@ async function refreshCatalogInBackground({ minimumAge = 0 } = {}) {
       preserveViewport: true,
     });
 
+    catalogLastSuccessfulRefreshAt = Date.now();
     if (syncResult.availableCount === 0) {
       catalogReady = false;
       showCatalogSeasonClosed();
@@ -6173,7 +6177,6 @@ async function refreshCatalogInBackground({ minimumAge = 0 } = {}) {
     if (seasonClosed) showCatalogSeasonOpen();
     catalogReady = true;
     if (syncResult.catalogChanged && (warmRemainingProductImages.state || seasonClosed)) warmRemainingProductImages();
-    catalogLastSuccessfulRefreshAt = Date.now();
     return syncResult;
   })()
     .catch((error) => {

@@ -4,6 +4,120 @@ const OFFLINE_CACHE = 'flower-pwa-offline-20261210-notifications';
 const OFFLINE_URL = new URL('./offline.html', self.registration.scope).href;
 const allowedByClient = new Map();
 const diagnosticClients = new Set();
+
+/* Botanical Adaptive Photo Flow 1.1. Only photo admissions use this state. */
+const FLOW_KEY = new URL('./__flower_photo_flow_v11__', self.registration.scope).href;
+const FLOW_STEPS = [2,4,8,12];
+const FLOW_WINDOW = 10000;
+const FLOW_MAX_WAVES = 3;
+let flowState = {until:0,waves:0,terminal:false,updated:0};
+let flowRestored=false;
+let flowLoad, flowSave = Promise.resolve(), flowActive=0, legacyWait;
+const flowClients=new Set(), flowAttempts=new Set(), flowRejected=new Map();
+const flowCounts={http429:0,repeats:{background:0,recovery:0,thumbnail:0,original:0},deferredRecovery:0};
+
+function retryAfterMs(value, now=Date.now()) {
+  const raw=String(value??'').trim();
+  if (/^\d+$/.test(raw)) return Math.max(100, Math.min(300000,Number(raw)*1000));
+  const until=/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(raw)?Date.parse(raw):NaN;
+  return Number.isFinite(until) ? Math.max(100,Math.min(300000,until-now)) : FLOW_WINDOW;
+}
+function restorePhotoFlow() {
+  return flowLoad ||= (async()=>{
+    try {
+      const cache=await caches.open(OFFLINE_CACHE);
+      const value=await (await cache.match(FLOW_KEY))?.json();
+      if(value&&Number.isFinite(value.until)&&Number.isFinite(value.updated)&&
+         Number.isInteger(value.waves)&&value.waves>=0&&value.waves<=FLOW_MAX_WAVES&&
+         typeof value.terminal==='boolean'&&Date.now()-value.updated<600000) flowState=value;
+    } catch { /* Optional local persistence. */ }
+    finally { flowRestored=true; }
+  })();
+}
+function persistPhotoFlow() {
+  const saved=JSON.stringify(flowState);
+  flowSave=flowSave.catch(()=>{}).then(async()=>{
+    const cache=await caches.open(OFFLINE_CACHE);
+    await cache.put(FLOW_KEY,new Response(saved,{headers:{'Content-Type':'application/json'}}));
+  }).catch(()=>{});
+  return flowSave;
+}
+function flowView(now=Date.now()) {
+  const remainingMs=Math.max(0,flowState.until-now);
+  const step=Math.min(FLOW_STEPS.length-1,Math.max(0,Math.floor((now-flowState.until)/400)));
+  const limit=!flowState.until?12:FLOW_STEPS[step];
+  return {until:flowState.until,waves:flowState.waves,terminal:flowState.terminal,remainingMs,limit,inFlight:flowActive,updated:flowState.updated,...flowCounts};
+}
+function flowNotice() {
+  if(typeof self.clients?.get!=='function')return Promise.resolve();
+  return Promise.all([...flowClients].map(async id=>{
+    const client=await self.clients.get(id);
+    if(client)client.postMessage({type:'flower-photo-flow',flow:flowView()});
+    else flowClients.delete(id);
+  })).catch(()=>{});
+}
+function flowPhotoKind(url) {
+  const u=new URL(url);
+  return u.searchParams.get('thumb')==='800x0'||/(?:^|[_-])800(?:[_\-.]|$)/.test(u.pathname) ? 'original' : 'thumbnail';
+}
+function flowFamily(url) {
+  return new URL(url).pathname.replace(/\/[^/]+$/,'');
+}
+function flowTrack(url,lane) {
+  const key=lane+' '+url;
+  if(flowAttempts.has(key))flowCounts.repeats[lane]++;
+  else if(flowAttempts.size<12000)flowAttempts.add(key);
+}
+function rejectPhotoRate(url,response,now) {
+  const prior=flowState;
+  const header=response.headers.get('Retry-After');
+  const next=now+retryAfterMs(header,now);
+  const waves=now<prior.until ? prior.waves : now-prior.until>30000 ? 1 : Math.min(FLOW_MAX_WAVES,prior.waves+1);
+  const terminal=prior.terminal||waves>=FLOW_MAX_WAVES;
+  if(!prior.terminal&&(now>=prior.until||next>prior.until+250||terminal!==prior.terminal)){
+    flowState={until:Math.max(prior.until,next),waves,terminal,updated:now};
+    void persistPhotoFlow();
+    void flowNotice();
+  }
+  if(flowRejected.size>=4096)for(const [key,until] of flowRejected)if(until<=now)flowRejected.delete(key);
+  if(flowRejected.size<4096){
+    const rejectedUntil=flowState.terminal?Math.max(next,flowState.until):flowState.until;
+    flowRejected.set(url,rejectedUntil);
+    if(flowPhotoKind(url)==='thumbnail')flowRejected.set(flowFamily(url),rejectedUntil);
+  }
+  flowCounts.http429++;
+  return {ok:false,reason:'rate',httpStatus:429,retryAfter:header,retryAt:flowState.until,deferred:false};
+}
+function deferPhoto(lane,now,foregroundURL='') {
+  if(!flowState.until&&!flowState.terminal)return null;
+  const view=flowView(now);
+  if(foregroundURL){
+    if((flowRejected.get(foregroundURL)||0)<=now &&
+       (flowPhotoKind(foregroundURL)!=='original'||(flowRejected.get(flowFamily(foregroundURL))||0)<=now))return null;
+  }else if(!view.terminal&&view.remainingMs===0&&
+           (view.limit===12||flowActive<view.limit))return null;
+  if(lane==='recovery')flowCounts.deferredRecovery++;
+  // HTTP 503 is local here. A synthetic refusal is never presented as upstream 429.
+  return {response:new Response(null,{status:503}),source:'deferred',
+    stored:Promise.resolve({ok:false,reason:'deferred',deferred:true,
+      retryAt:Math.max(view.until,now+120),terminal:view.terminal})};
+}
+function waitLegacyPhoto(until) {
+  const ms=until-Date.now();
+  if(ms<=0||ms>15000)return Promise.resolve(false);
+  if(!legacyWait)legacyWait=new Promise(resolve=>{
+    setTimeout(()=>{legacyWait=null;resolve(true);},ms);
+  });
+  return legacyWait;
+}
+function resumePhotoFlow() {
+  const now=Date.now();
+  if(!flowState.terminal||now<flowState.until+10000)return Promise.resolve();
+  flowState={until:0,waves:0,terminal:false,updated:now};
+  return Promise.all([persistPhotoFlow(),flowNotice()]);
+}
+
+
 const pending = new Map();
 const recovering = new Map();
 const primeQueue = new Set();
@@ -112,7 +226,7 @@ function photoAllowed(clientId, value) {
 }
 
 // A cache hit or completed cache.put is different from a successful HTTP fetch.
-async function cachePhoto(request, mayStore, forceRefresh = false) {
+async function cachePhoto(request, mayStore, forceRefresh = false, channel='thumbnail') {
   const url = request.url;
   // Ordinary requests join an in-progress repair rather than racing an older cache entry.
   const joinRepair = async () => {
@@ -135,21 +249,31 @@ async function cachePhoto(request, mayStore, forceRefresh = false) {
   mayStore = mayStore && managedPhoto(url);
   if (!mayStore || !cache) return { response: await fetch(request), source: 'network', stored: Promise.resolve({ok:false,reason:mayStore?'storage':'not-allowed'}) };
   if (!forceRefresh && recovering.has(url)) return joinRepair();
+  if(!flowRestored)await restorePhotoFlow();
+  if (!forceRefresh && recovering.has(url)) return joinRepair();
   const joined = pending.has(url);
   if (!joined) {
+    const foreground=channel==='thumbnail'||channel==='original';
+    const held=deferPhoto(channel,Date.now(),foreground?url:'');
+    if(held)return held;
+    if(!foreground)flowActive++;
+    if(diagnosticClients.size)flowTrack(url,channel);
     const task = (async () => {
       // PocketBase serves CORS headers. One GET lets us check the real status.
       const response = await fetch(new Request(url, {
         mode:'cors', credentials:'omit', cache:forceRefresh?'reload':'default',
       }));
+      const rate=response.status===429?rejectPhotoRate(url,response,Date.now()):null;
+      if(rate)await flowSave;
       const stored = verifiedPhoto(response) ? cache.put(request, response.clone()).then(
         () => ({ok:true,at:Date.now()}),
         error => ({ok:false,reason:error?.name==='QuotaExceededError'?'quota':'storage'})
-      ) : Promise.resolve({ok:false,reason:'response'});
+      ) : Promise.resolve(rate||{ok:false,reason:'response',httpStatus:response.status});
       return { response, stored };
     })();
     pending.set(url, task);
     task.then(result => result.stored).finally(() => {
+      if(!foreground)flowActive--;
       if (pending.get(url) === task) pending.delete(url);
     }).catch(() => undefined);
   }
@@ -169,7 +293,7 @@ async function repairPhoto(url) {
         await previous.then(r=>r.stored).catch(()=>undefined);
         if (pending.get(url)===previous) pending.delete(url);
       }
-      return cachePhoto(new Request(url,{mode:'no-cors',credentials:'omit',cache:'reload'}),true,true);
+      return cachePhoto(new Request(url,{mode:'no-cors',credentials:'omit',cache:'reload'}),true,true,'recovery');
     })();
     recovering.set(url,task);
     task.then(r=>r.stored).finally(()=>{if(recovering.get(url)===task)recovering.delete(url);}).catch(()=>undefined);
@@ -186,7 +310,7 @@ function primePhotos(urls) {
       const url = primeQueue.values().next().value;
       primeQueue.delete(url);
       priming.add(url);
-      try { const result = await cachePhoto(new Request(url, { mode: 'no-cors', credentials: 'omit' }), true); void result.response.body?.cancel().catch(() => undefined); await result.stored; }
+      try { const result = await cachePhoto(new Request(url, { mode: 'no-cors', credentials: 'omit' }), true, false, 'background'); void result.response.body?.cancel().catch(() => undefined); await result.stored; }
       catch { /* Unavailable images keep their normal placeholder. */ }
       finally { priming.delete(url); }
     }
@@ -204,23 +328,38 @@ self.addEventListener('message', event => {
       event.waitUntil(updateFlowerBadge(event.data.count));
     return;
   }
+  if(event.data?.type==='flower-photo-flow-resume'&&flowClients.has(client)){
+    event.waitUntil(restorePhotoFlow().then(resumePhotoFlow));return;
+  }
   if (event.data?.type === 'flower-product-photos' && Array.isArray(event.data.urls)) {
     const urls = [...new Set(event.data.urls.slice(0, 5000).map(publicPhoto).filter(url => url && managedPhoto(url)))];
     allowedByClient.set(client, new Set(urls));
+    if(event.data.adaptive===1){flowClients.add(client);event.waitUntil(restorePhotoFlow().then(flowNotice));}
     if (event.data.diagnostics) diagnosticClients.add(client); else diagnosticClients.delete(client);
     if (urls.length && event.data.warm === true) event.waitUntil(primePhotos(urls.slice(0, 24)));
     else if (urls.length && event.data.warm === 'all') event.waitUntil(primePhotos(urls.slice(0, 24))); // compatibility: never warm the whole catalogue
   } else if (event.data?.type === 'flower-photo-prefetch' && Array.isArray(event.data.urls) && event.ports[0]) {
     const port = event.ports[0];
+    if(event.data.adaptive===1&&!allowedByClient.has(client)){
+      port.postMessage({protocol:3,results:[],needPhotoCatalog:true});port.close();return;
+    }
     const urls = [...new Set(event.data.urls.slice(0,12).map(publicPhoto).filter(url => url && photoAllowed(client,url)))];
     const refresh=event.data.refresh===true;
     event.waitUntil((async () => {
       const results = await Promise.all(urls.map(async url => {
         try {
-          const {response, stored, source} = refresh ? await repairPhoto(url) : await cachePhoto(new Request(url, {mode:'no-cors',credentials:'omit'}), true);
-          void response.body?.cancel().catch(() => undefined);
-          const saved = await stored;
-          return {url,source,ok:saved.ok,reason:saved.reason,at:saved.at,opaque:response.type==='opaque'};
+          const attempt=()=>refresh?repairPhoto(url):cachePhoto(new Request(url,{mode:'no-cors',credentials:'omit'}),true,false,'background');
+          let result=await attempt(), saved=await result.stored;
+          // Older pages can wait on one shared local deadline instead of spending their URL budget immediately.
+          const legacyDeadline=event.data.adaptive!==1&&saved.deferred?Date.now()+15000:0;
+          while(event.data.adaptive!==1&&saved.deferred&&!saved.terminal&&Date.now()<legacyDeadline&&
+                await waitLegacyPhoto(Math.min(saved.retryAt,legacyDeadline))){
+            if(Date.now()>=legacyDeadline)break;
+            result=await attempt();saved=await result.stored;
+          }
+          const {response,source}=result;
+          void response.body?.cancel().catch(()=>undefined);
+          return {url,source,...saved,opaque:response.type==='opaque',flow:flowState.until||diagnosticClients.has(client)?flowView():undefined};
         } catch { return {url,ok:false,reason:'network'}; }
       }));
       port.postMessage({protocol:event.data.protocol===3?3:2,results,ready:results.filter(r=>r.ok).map(r=>r.url)});
@@ -254,7 +393,7 @@ self.addEventListener('fetch', event => {
   }
   if (request.method !== 'GET' || request.destination !== 'image' ||
       request.mode !== 'no-cors' || !publicPhoto(request.url)) return;
-  const result = cachePhoto(request, photoAllowed(event.clientId, request.url));
+  const result = cachePhoto(request, photoAllowed(event.clientId, request.url),false,flowPhotoKind(request.url));
   event.respondWith(result.then(({response}) => response)
     .catch(() => new Response(null, { status: 504, statusText: 'Image unavailable' })));
   // Hold worker alive for the write, but never block the image response on it.
@@ -262,7 +401,7 @@ self.addEventListener('fetch', event => {
     const saved = await stored;
     if (diagnosticClients.has(event.clientId) && photoAllowed(event.clientId,request.url)) {
       const client = await self.clients.get(event.clientId);
-      client?.postMessage({type:'flower-photo-observed',url:request.url,source,ok:saved.ok,at:saved.at,opaque:response.type==='opaque'});
+      client?.postMessage({type:'flower-photo-observed',url:request.url,source,...saved,opaque:response.type==='opaque',flow:flowView()});
     }
   }).catch(() => undefined));
 });

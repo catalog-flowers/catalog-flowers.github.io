@@ -1007,7 +1007,7 @@ function flowerPhotoFallback(img, original, placeholder) {
   function publish(warm = false) {
     const controller = serviceWorker.controller;
     if (!controller) return false;
-    try { controller.postMessage({ type: 'flower-product-photos', urls, warm, diagnostics:Boolean(window.BotanicalPerf) }); }
+    try { controller.postMessage({ type: 'flower-product-photos', urls, warm, adaptive:1, diagnostics:Boolean(window.BotanicalPerf) }); }
     catch { return false; }
     lastPublishedController = controller; lastPublishedUrls = urls;
     return true;
@@ -1021,7 +1021,12 @@ function flowerPhotoFallback(img, original, placeholder) {
     }
   }
 
+  const pendingPhotoPorts=new Set();
   window.FlowerPhotoCache = {
+    releaseInterruptedAfterPause(flow){
+      if(!flow?.until)return;
+      for(const ticket of pendingPhotoPorts)if(ticket.started<=flow.updated)ticket.shorten(flow.until+1800);
+    },
     updateProducts(products) {
       const next = [...new Set(products.flatMap(product => {
         const v = flowerPhotoVariants(product.image);
@@ -1032,33 +1037,52 @@ function flowerPhotoFallback(img, original, placeholder) {
       publish(false);
     },
     invalidatePhoto,
-    async prefetch(batch, refresh = false) {
+    async prefetch(batch, refresh = false, republished=false) {
       const controller = serviceWorker.controller;
       if (!controller || typeof MessageChannel !== 'function') return null;
       // Messages are FIFO from this client: publish the exact public allowlist first.
       if ((lastPublishedController !== controller || lastPublishedUrls !== urls) && !publish(false)) return null;
-      return new Promise(resolve => {
-        const channel = new MessageChannel();
-        const finish = value => { clearTimeout(timer); channel.port1.close(); resolve(value); };
-        const timer = setTimeout(() => finish(null), 45000);
-        channel.port1.onmessage = event => finish(event.data?.protocol === 3 && Array.isArray(event.data.results) ? event.data.results : null);
-        try { controller.postMessage({type:'flower-photo-prefetch', protocol:3, urls:batch, refresh}, [channel.port2]); }
-        catch { channel.port2.close(); finish(null); }
+      const result=await new Promise(resolve=>{
+        const channel=new MessageChannel(),started=Date.now();
+        let deadline=started+45000,timer;
+        const finish=value=>{clearTimeout(timer);pendingPhotoPorts.delete(ticket);channel.port1.close();resolve(value);};
+        const ticket={started,shorten(due){
+          if(due>=deadline)return;
+          deadline=due;clearTimeout(timer);
+          timer=setTimeout(()=>finish({interrupted:true}),Math.max(1,due-Date.now()));
+        }};
+        pendingPhotoPorts.add(ticket);
+        timer=setTimeout(()=>finish(null),45000);
+        channel.port1.onmessage=event=>finish(event.data?.protocol===3?event.data:null);
+        try {controller.postMessage({type:'flower-photo-prefetch',protocol:3,adaptive:1,urls:batch,refresh},[channel.port2]);}
+        catch {channel.port2.close();finish(null);}
       });
+      if(result?.needPhotoCatalog&&!republished&&controller===serviceWorker.controller&&publish(false))
+        return window.FlowerPhotoCache.prefetch(batch,refresh,true);
+      if(result?.interrupted)return batch.map(url=>({url,ok:false,reason:'interrupted'}));
+      return Array.isArray(result?.results)?result.results:null;
     },
   };
 
   serviceWorker.addEventListener('controllerchange', () => {
+    window.BotanicalPhotoFlow=null;
     publish(false);
     if (warmRemainingProductImages.state) warmRemainingProductImages();
   });
   serviceWorker.addEventListener('message', event => {
-    if (event.data?.type === 'flower-photo-observed') window.BotanicalPerf?.cacheObserved?.(event.data);
+    if (event.data?.type === 'flower-photo-observed') {
+      window.BotanicalPerf?.cacheObserved?.(event.data);
+      if(event.source===serviceWorker.controller)updateBotanicalPhotoFlow(event.data.flow);
+    }
+    if(event.source===serviceWorker.controller&&event.data?.type==='flower-photo-flow')
+      updateBotanicalPhotoFlow(event.data.flow,true);
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') publish();
+    if (document.visibilityState === 'visible') {publish();resumeBotanicalPhotoFlow();}
   });
-  serviceWorker.register('./sw.js?v=20261213-photo-integrity31-push-open1', { scope: './' }).catch(() => undefined);
+  window.addEventListener('online',resumeBotanicalPhotoFlow);
+  window.addEventListener('pageshow',event=>{if(event.persisted)resumeBotanicalPhotoFlow();});
+  serviceWorker.register('./sw.js?v=20261213-photo-integrity31-push-open1-20261215-photo-flow12-rc1', { scope: './' }).catch(() => undefined);
 
 
 })();
@@ -2749,12 +2773,45 @@ function showCatalogConnectionError(message) {
 // Botanical Smart Cache 1.1 — bounded recovery, independent of Smart Render.
 // A slot is refilled immediately when its own cache write completes; no batch barrier.
 // No new Image(), DOM nodes, or fixed delay between successful requests.
+function updateBotanicalPhotoFlow(flow,wake=false) {
+  if(!flow||!Number.isFinite(flow.updated)||!Number.isFinite(flow.until))return;
+  const previous=window.BotanicalPhotoFlow;
+  if(previous&&previous.updated>flow.updated)return;
+  window.BotanicalPhotoFlow=flow;
+  if(!previous||previous.updated!==flow.updated)window.FlowerPhotoCache?.releaseInterruptedAfterPause(flow);
+  if(wake&&warmRemainingProductImages.state&&
+     (!previous||previous.updated!==flow.updated||previous.terminal!==flow.terminal))warmRemainingProductImages();
+}
+function resumeBotanicalPhotoFlow(){
+  try {navigator.serviceWorker?.controller?.postMessage({type:'flower-photo-flow-resume'});}catch{}
+}
+const SCROLL_PHOTO_LIMIT = 2;
+const SCROLL_PHOTO_SETTLE = 280;
+const SCROLL_PHOTO_RAMP_MS = 180;
+const SCROLL_PHOTO_RECOVERY_MS = 4500;
+function scrollPhotoAdmission(state,flow,now){
+  if(!SCROLL_PHOTO_LIMIT||!flow?.until||flow.terminal||now<flow.until||now>=flow.until+SCROLL_PHOTO_RECOVERY_MS)
+    return {limit:state.limit,until:0};
+  const quietAt=state.photoScrollFastUntil||0;
+  if(now<quietAt)return {limit:Math.min(state.limit,SCROLL_PHOTO_LIMIT),until:quietAt};
+  if(quietAt&&now<quietAt+SCROLL_PHOTO_RAMP_MS)return {limit:Math.min(state.limit,SCROLL_PHOTO_LIMIT+2),until:quietAt+SCROLL_PHOTO_RAMP_MS};
+  return {limit:state.limit,until:0};
+}
+function schedulePhotoQueue(state,due){
+  if(Number.isFinite(due)&&(!state.retryTimer||state.retryDue!==due)){
+    if(state.retryTimer)clearTimeout(state.retryTimer);
+    state.retryDue=due;
+    state.retryTimer=setTimeout(()=>{state.retryTimer=null;state.retryDue=0;warmRemainingProductImages();},Math.max(1,due-Date.now()));
+  }else if(!Number.isFinite(due)&&state.retryTimer){
+    clearTimeout(state.retryTimer);state.retryTimer=null;state.retryDue=0;
+  }
+}
 function warmRemainingProductImages() {
   const state = warmRemainingProductImages.state ||= {
     ready:new Set(), attempts:new Map(), active:new Set(), scheduled:false,
-    lastY:window.scrollY, direction:1, inactive:false, controller:null,
+    lastY:window.scrollY, direction:1, inactive:false, controller:null, photoScrollAt:0, photoScrollFastUntil:0, activeRecovery:0,
     blocked:null, limit:8, ceiling:12, epoch:null, previousRate:null,
-    suspect:new Set(), recoveryAttempts:new Map(), retryAt:new Map(), retryTimer:null,
+    suspect:new Set(), recoveryAttempts:new Map(), retryAt:new Map(), retryTimer:null, retryDue:0, deferredRecovery:new Set(),
     legacy:new Set(), recovered:new Set(), recoveryWrites:0, reconciled:false, reconciling:false,
     list:[], signature:'', peak:0, failed:0, quotaFailures:0
   };
@@ -2772,6 +2829,15 @@ function warmRemainingProductImages() {
       state.epoch = null; state.previousRate = null; state.limit=8; state.ceiling=12;
       state.reconciled=false; state.retryAt.clear(); state.legacy.clear();
     }
+    const flow=window.BotanicalPhotoFlow, now=Date.now();
+    if(state.blocked||flow?.terminal){schedulePhotoQueue(state,Infinity);return;}
+    // The origin is closed to background work. Avoid rebuilding URL order and reading layout here.
+    if(flow?.until>now){schedulePhotoQueue(state,flow.until);return;}
+    const admission=scrollPhotoAdmission(state,flow,now);
+    let backgroundActive=state.active.size-state.activeRecovery;
+    if(admission.until&&backgroundActive>=admission.limit&&!state.suspect.size){
+      schedulePhotoQueue(state,admission.until);return;
+    }
     const all = [...new Set(products.map(p=>flowerPhotoUrl(p.image,'400x0')).filter(url=>
       /^https:\/\/server-flower\.duckdns\.org\/api\/files\/[^/?]+\/[^/?]+\/[^/?]+(?:\?.*)?$/.test(url)))];
     const signature = all.join('\n');
@@ -2784,7 +2850,6 @@ function warmRemainingProductImages() {
       for (const set of [state.suspect,state.legacy,state.recovered])
         for (const url of set) if (!allowed.has(url)) set.delete(url);
     }
-    if (state.blocked) return;
     const list = catalogRenderedProducts;
     const visibleId = captureCatalogViewport().productId;
     const index = Math.max(0, list.findIndex(p=>String(p.id)===visibleId));
@@ -2816,7 +2881,8 @@ function warmRemainingProductImages() {
       state.epoch=null;
     }
     let nextRetry = Infinity;
-    for (const url of candidates) {
+    const priority = state.suspect.size?[...new Set([...candidates.filter(url=>state.suspect.has(url)),...candidates])]:candidates;
+    for (const url of priority) {
       if (state.active.size>=state.limit) break;
       if (!eligible.has(url) || state.ready.has(url) || state.active.has(url)) continue;
       const recovery=state.suspect.has(url);
@@ -2824,8 +2890,11 @@ function warmRemainingProductImages() {
       if (recovery ? (state.recoveryAttempts.get(url)||0)>=2 : (state.attempts.get(url)||0)>=2) continue;
       const retryAt=state.retryAt.get(url)||0;
       if (retryAt>Date.now()) {nextRetry=Math.min(nextRetry,retryAt);continue;}
+      if(!recovery&&admission.until&&backgroundActive>=admission.limit){
+        nextRetry=Math.min(nextRetry,admission.until);continue;
+      }
       state.retryAt.delete(url);
-      if (recovery) state.recoveryAttempts.set(url,(state.recoveryAttempts.get(url)||0)+1);
+      if(recovery)state.activeRecovery++;else backgroundActive++;
       state.active.add(url); state.peak=Math.max(state.peak,state.active.size);
       window.BotanicalPerf?.prefetchStart(1);
       void (async () => {
@@ -2835,9 +2904,18 @@ function warmRemainingProductImages() {
           result=results?.find(item=>item.url===url)||null;
           // A normal request already in flight cannot clear a subsequently reported decode error.
           if (controller===state.controller && state.list.includes(url)) {
+            updateBotanicalPhotoFlow(result?.flow);
+            if(recovery&&!result?.deferred){
+              state.recoveryAttempts.set(url,(state.recoveryAttempts.get(url)||0)+1);
+              state.deferredRecovery.delete(url);
+            }
+            const rate=result?.httpStatus===429||result?.deferred===true;
             const verified = result?.ok && !result.opaque;
             const legacy = !recovery && (result?.reason === 'unverified' || result?.opaque);
-            if (legacy) {
+            if(rate){
+              if(recovery)state.deferredRecovery.add(url);
+              state.retryAt.set(url,Math.max(Date.now()+1,result.retryAt||0));
+            } else if (legacy) {
               state.legacy.add(url);
             } else if (verified && (recovery || !state.suspect.has(url))) {
               state.ready.add(url); state.attempts.delete(url); state.retryAt.delete(url);
@@ -2855,22 +2933,22 @@ function warmRemainingProductImages() {
               else if (!recovery && !state.suspect.has(url)) state.attempts.set(url,(state.attempts.get(url)||0)+1);
               if (!verified) state.retryAt.set(url,Date.now()+(recovery?1000:350));
             }
-            if (!legacy) tune(verified ? result : {...result,ok:false});
+            if (!legacy&&!rate) tune(verified ? result : {...result,ok:false});
           }
           if (result) window.BotanicalPerf?.cacheObserved?.(result,true);
         } catch {
-          if (!recovery) state.attempts.set(url,(state.attempts.get(url)||0)+1);
+          const attempts=recovery?state.recoveryAttempts:state.attempts;
+          attempts.set(url,(attempts.get(url)||0)+1);
           state.retryAt.set(url,Date.now()+1000);
         } finally {
           state.active.delete(url);
+          if(recovery)state.activeRecovery--;
           window.BotanicalPerf?.prefetchEnd(1,result?.ok?1:0);
           warmRemainingProductImages();
         }
       })();
     }
-    if (Number.isFinite(nextRetry) && !state.retryTimer) {
-      state.retryTimer=setTimeout(()=>{state.retryTimer=null;warmRemainingProductImages();},Math.max(1,nextRetry-Date.now()));
-    }
+    schedulePhotoQueue(state,nextRetry);
     // One final disk reconciliation per list/recovery cycle. No polling and no infinite retry.
     if (!state.active.size && !Number.isFinite(nextRetry) && !state.reconciled && !state.reconciling && !state.blocked) {
       state.reconciled=true; state.reconciling=true;
@@ -2891,9 +2969,21 @@ window.addEventListener('scroll', () => {
   const state = warmRemainingProductImages.state;
   if (!state) return;
   const y=window.scrollY;
-  if (y!==state.lastY) state.direction=y>state.lastY?1:-1;
+  if (y!==state.lastY) {
+    state.direction=y>state.lastY?1:-1;
+    if(SCROLL_PHOTO_LIMIT){
+      const flow=window.BotanicalPhotoFlow, now=Date.now();
+      if(flow?.until&&!flow.terminal&&now<flow.until+SCROLL_PHOTO_RECOVERY_MS){
+        const elapsed=Math.max(8,now-state.photoScrollAt);
+        const distance=Math.abs(y-state.lastY);
+        if(distance>=24&&(elapsed<=160||distance>=96)&&distance*1000/Math.min(elapsed,160)>=720)
+          state.photoScrollFastUntil=now+SCROLL_PHOTO_SETTLE;
+        state.photoScrollAt=now;
+      }
+    }
+  }
   state.lastY=y;
-  // Reprioritize the next free slot; never cancel or pause the running downloads.
+  // Reprioritize the next free slot without cancelling in-flight requests.
   if (state.active.size<state.limit) warmRemainingProductImages();
 }, {passive:true});
 document.addEventListener('visibilitychange', () => {
@@ -2940,6 +3030,7 @@ window.BotanicalCacheStatus = (cacheKeys = null) => {
     inFlight:s.active.size,limit:s.limit,peak:s.peak,failed:s.failed,
     exhausted:s.list.filter(url=>!s.ready.has(url)&&(s.suspect.has(url)?(s.recoveryAttempts.get(url)||0)>=2:(s.attempts.get(url)||0)>=2)).length,
     suspect:s.list.filter(url=>s.suspect.has(url)).length,
+    deferredRecovery:s.list.filter(url=>s.deferredRecovery.has(url)&&s.suspect.has(url)&&(s.recoveryAttempts.get(url)||0)<2).length,
     recoveryAttempts:[...s.recoveryAttempts.values()].reduce((a,b)=>a+b,0),
     recoveryWrites:s.recoveryWrites,recovered:s.recovered.size,reconciled:s.reconciled&&!s.reconciling,
     blocked:s.blocked,controlled:Boolean(navigator.serviceWorker?.controller)};

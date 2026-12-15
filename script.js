@@ -3747,23 +3747,13 @@ function renderCart() {
     /* PLUS */
 
     div.querySelector(".plus").addEventListener("click", () => {
-      item.qty++;
-
-      updateCart();
+      changeCartQuantity(item.id, 1);
     });
 
     /* MINUS */
 
     div.querySelector(".minus").addEventListener("click", () => {
-      item.qty--;
-
-      if (item.qty <= 0) {
-        cart = cart.filter((cartItem) => {
-          return cartItem.id !== item.id;
-        });
-      }
-
-      updateCart();
+      changeCartQuantity(item.id, -1);
     });
 
     cartItems.appendChild(div);

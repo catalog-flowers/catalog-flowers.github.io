@@ -9422,7 +9422,7 @@ document.addEventListener("click", (e) => {
   let W=0,H=0,ps=[],raf=null,last=0;
   function size(){W=innerWidth;H=innerHeight;cv.width=W*DPR;cv.height=H*DPR;cv.style.width=W+"px";cv.style.height=H+"px";ctx.setTransform(DPR,0,0,DPR,0,0)}
   function make(top){const s=5+Math.random()*7;return{x:Math.random()*W,y:top?-20-Math.random()*60:Math.random()*H,s,vy:13+Math.random()*17,ph:Math.random()*Math.PI*2,fr:.4+Math.random()*.7,amp:14+Math.random()*22,rot:Math.random()*Math.PI*2,vr:(Math.random()-.5)*1.4,c:COLS[Math.floor(Math.random()*COLS.length)]}}
-  function init(){size();const n=12;ps=Array.from({length:n},()=>make(false))}
+  function init(){size();const n=8;ps=Array.from({length:n},()=>make(false))}
   function frame(t){
     if(!active()){raf=null;return;}
     raf=requestAnimationFrame(frame);

@@ -639,9 +639,9 @@ function flowerPhotoFallback(img, original, placeholder) {
     applyProductSearch();
     updateCart();
   }
-  $('closeFlowerData').addEventListener('click', () => afterPanelPress($('closeFlowerData'), () => {
+  $('closeFlowerData').addEventListener('click', () => {
     if ($('flowerDataDialog').open) $('flowerDataDialog').close();
-  }));
+  });
   $('flowerDataDialog').addEventListener('click', event => {
     if (event.target !== event.currentTarget) return;
     const rect = event.currentTarget.getBoundingClientRect();
@@ -1943,6 +1943,10 @@ function closeTopDialogFromKeyboard(dialog) {
 document.addEventListener("keydown", (event) => {
   const dialog = getTopVisibleDialog();
   if (!dialog) return;
+  if (dialog.classList.contains("flower-overlay-closing")) {
+    if (["Escape", "Tab", "Enter", " "].includes(event.key)) event.preventDefault();
+    return;
+  }
 
   if (event.key === "Escape") {
     if (orderSending) return;
@@ -3714,35 +3718,24 @@ document.getElementById("checkoutBtn").onclick = () => {
     return;
   }
   if (checkoutOpening || orderSending || !isDialogVisible(cartModal) ||
+      cartModal.classList.contains("flower-overlay-closing") ||
       (!cart.length && !readPendingOrderRequest())) return;
-  window.FlowerUI.afterPanelPress(document.getElementById("checkoutBtn"), (pressDelay) => {
+  window.FlowerUI.afterPanelPress(document.getElementById("checkoutBtn"), () => {
     if (checkoutOpening || orderSending || !isDialogVisible(cartModal) ||
+        cartModal.classList.contains("flower-overlay-closing") ||
         (!cart.length && !readPendingOrderRequest())) return;
     checkoutOpening = true;
     vibrate(20);
     void refreshCatalogAvailabilityInBackground();
     prepareCheckoutForOpen();
-    if (pressDelay) cartBox.classList.add("flower-checkout-switch");
-    cartBox.classList.add("modal-hide");
-
-    setTimeout(() => {
-      cartModal.style.display = "none";
-
-      unlockBody();
-
-      cartBox.classList.remove("modal-hide", "flower-checkout-switch");
-
-      checkoutModal.style.display = "flex";
-      lockBody();
-
-      checkoutBox.classList.add("modal-open-medium");
-      checkoutOpening = false;
-      resumePendingFlowerOrder();
-
-      setTimeout(() => {
-        checkoutBox.classList.remove("modal-open-medium");
-      }, 650);
-    }, 180 - pressDelay);
+    // Replace both panels in one frame. Do not leave an empty blurred backdrop
+    // or briefly unlock scrolling between two full-screen windows.
+    checkoutBox.classList.remove("modal-open-medium");
+    cartModal.style.display = "none";
+    checkoutModal.style.display = "flex";
+    lockBody();
+    checkoutOpening = false;
+    resumePendingFlowerOrder();
   });
 };
 
@@ -4446,36 +4439,68 @@ document.getElementById("saveBtn").onclick = async () => {
 
 /* CLOSE MODALS */
 
+// Botanical Modal Smooth Exit 1.1 — fade the complete overlay, never the
+// panel alone. Keep the backdrop hit target until the close is committed.
+const flowerOverlayExits = new WeakMap();
+function cancelFlowerOverlayExit(modal) {
+  const cancel = flowerOverlayExits.get(modal);
+  if (cancel) cancel();
+}
+function closeFlowerOverlay(modal, afterClose) {
+  if (!isDialogVisible(modal) || flowerOverlayExits.has(modal)) return;
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    afterClose();
+    return;
+  }
+  let fallback = null;
+  let finished = false;
+  function cancel() {
+    if (finished) return;
+    finished = true;
+    if (fallback !== null) clearTimeout(fallback);
+    modal.removeEventListener("transitionend", onEnd);
+    modal.classList.remove("flower-overlay-closing");
+    flowerOverlayExits.delete(modal);
+  }
+  function finish() {
+    if (finished) return;
+    const visible = isDialogVisible(modal);
+    cancel();
+    if (visible) afterClose();
+  }
+  function onEnd(event) {
+    if (event.target === modal && event.propertyName === "opacity") finish();
+  }
+  flowerOverlayExits.set(modal, cancel);
+  modal.addEventListener("transitionend", onEnd);
+  modal.classList.add("flower-overlay-closing");
+  fallback = setTimeout(finish, 180);
+}
+function closeCartToCatalog(restorePosition = false) {
+  if (checkoutOpening) return;
+  closeFlowerOverlay(cartModal, () => {
+    cartModal.style.display = "none";
+    unlockBody();
+    if (restorePosition) {
+      const savedPosition = Number(sessionStorage.getItem("flowerCatalogScroll") || catalogScrollPosition);
+      requestAnimationFrame(() => {
+        if (!getTopVisibleDialog()) window.scrollTo({top:savedPosition, behavior:"auto"});
+      });
+    }
+  });
+}
+function closeCheckoutToCatalog() {
+  if (orderSending || checkoutOpening) return;
+  closeFlowerOverlay(checkoutModal, () => {
+    checkoutModal.style.display = "none";
+    unlockBody();
+  });
+}
 cartModal.addEventListener("click", (e) => {
-  if (e.target === cartModal) {
-    cartBox.classList.add("modal-hide");
-
-    setTimeout(() => {
-      cartModal.style.display = "none";
-
-      unlockBody();
-
-      cartBox.classList.remove("modal-hide");
-    }, 200);
-  }
+  if (e.target === cartModal) closeCartToCatalog();
 });
-
 checkoutModal.addEventListener("click", (e) => {
-
-  if (orderSending) return;
-
-  if (e.target === checkoutModal) {
-    checkoutBox.classList.add("modal-hide");
-
-    setTimeout(() => {
-      checkoutModal.style.display = "none";
-
-      unlockBody();
-
-      checkoutBox.classList.remove("modal-hide");
-    }, 200);
-  }
-
+  if (e.target === checkoutModal) closeCheckoutToCatalog();
 });
 
 // Botanical Smooth Exit 1.0 — close the entire overlay as one visual layer.
@@ -4608,6 +4633,7 @@ function resumePendingFlowerOrder(openCheckout = false) {
   const payload = getPendingOrderPayload(pendingRequest);
   if (!payload) return false;
   const top = getTopVisibleDialog();
+  if (top?.classList.contains("flower-overlay-closing")) return false;
   if (top !== checkoutModal) {
     if (!openCheckout || top || checkoutOpening) return false;
     prepareCheckoutForOpen();
@@ -5594,6 +5620,7 @@ function renderSavedOrdersList() {
 function openSavedOrders(options={}) {
   renderSavedOrdersList();
   const modal = document.getElementById("savedOrdersModal");
+  cancelFlowerOverlayExit(modal);
   modal.style.display = "flex";
   modal.setAttribute("aria-hidden", "false");
   lockBody();
@@ -5604,6 +5631,7 @@ function openSavedOrders(options={}) {
 
 function closeSavedOrders() {
   const modal = document.getElementById("savedOrdersModal");
+  cancelFlowerOverlayExit(modal);
   modal.style.display = "none";
   modal.setAttribute("aria-hidden", "true");
   unlockBody();
@@ -5790,25 +5818,18 @@ document.getElementById("savedOrdersBanner").addEventListener("click", () =>
 const savedOrdersModalElement = document.getElementById("savedOrdersModal");
 const closeSavedOrdersButton = document.getElementById("closeSavedOrdersBtn");
 
-closeSavedOrdersButton.addEventListener("click", () => {
-  closeSavedOrdersButton.classList.add("saved-orders-pressed");
-  setTimeout(() => {
-    closeSavedOrdersButton.classList.remove("saved-orders-pressed");
-    closeSavedOrders();
-  }, 110);
-});
-
+function dismissSavedOrders() {
+  closeFlowerOverlay(savedOrdersModalElement, closeSavedOrders);
+}
+closeSavedOrdersButton.addEventListener("click", dismissSavedOrders);
 savedOrdersModalElement.addEventListener("click", (event) => {
-  if (event.target === savedOrdersModalElement) {
-    closeSavedOrders();
-  }
+  if (event.target === savedOrdersModalElement) dismissSavedOrders();
 });
 
 document.getElementById("saveSavedOrderBtn").addEventListener("click", saveRestoredOrderPng);
 document
   .getElementById("closeSavedOrderCardBtn")
-  .addEventListener("click", () =>
-    window.FlowerUI.afterPanelPress(document.getElementById("closeSavedOrderCardBtn"), closeSavedOrderCard));
+  .addEventListener("click", closeSavedOrderCard);
 
 
 function saveOrderDraft() {
@@ -6337,11 +6358,10 @@ newOrderBtn.onclick = () => window.FlowerUI.afterPanelPress(newOrderBtn, () => {
     "🌷 Новый заказ";
 });
 
-document.getElementById("closeOrderLabelModal").onclick = () => window.FlowerUI.afterPanelPress(document.getElementById("closeOrderLabelModal"), () => {
+document.getElementById("closeOrderLabelModal").onclick = () => {
   document.getElementById("orderLabelModal").style.display = "none";
-
   document.getElementById("clientModal").style.display = "flex";
-});
+};
 
 document.getElementById("createLabeledOrderBtn").onclick = () => {
   orderLabel = document.getElementById("orderLabelInput").value.trim();
@@ -6377,13 +6397,11 @@ document.getElementById("addonOrderBtn").onclick = () => {
 };
 
 function showOrderSelectModal() {
-  document.getElementById("closeOrderSelectBtn").onclick = () => window.FlowerUI.afterPanelPress(document.getElementById("closeOrderSelectBtn"), () => {
+  document.getElementById("closeOrderSelectBtn").onclick = () => {
     vibrate(15);
-
     document.getElementById("orderSelectModal").style.display = "none";
-
     document.getElementById("clientModal").style.display = "flex";
-  });
+  };
 
   const list = document.getElementById("orderSelectList");
 
@@ -6441,43 +6459,17 @@ function showOrderSelectModal() {
   lockBody();
 }
 
-document.getElementById("cartBackBtn").onclick = () => window.FlowerUI.afterPanelPress(document.getElementById("cartBackBtn"), () => {
-  if (!isDialogVisible(cartModal) || cartBox.classList.contains("modal-hide")) return;
-  cartBox.classList.add("modal-hide");
+document.getElementById("cartBackBtn").onclick = () => closeCartToCatalog(true);
 
-  setTimeout(() => {
-    cartModal.style.display = "none";
-
-    unlockBody();
-
-    cartBox.classList.remove("modal-hide");
-
-    const savedPosition = Number(
-      sessionStorage.getItem("flowerCatalogScroll") || catalogScrollPosition,
-    );
-
-    requestAnimationFrame(() => {
-      window.scrollTo({ top: savedPosition, behavior: "auto" });
-    });
-  }, 200);
-});
-
-document.getElementById("checkoutBackBtn").onclick = () => window.FlowerUI.afterPanelPress(document.getElementById("checkoutBackBtn"), () => {
-
-  if (orderSending || !isDialogVisible(checkoutModal) || checkoutBox.classList.contains("modal-hide")) return;
-
-  checkoutBox.classList.add("modal-hide");
-
-  setTimeout(() => {
-    checkoutModal.style.display = "none";
-    checkoutBox.classList.remove("modal-hide");
-    cartModal.style.display = "flex";
-    lockBody();
-    cartBox.classList.add("modal-open-medium");
-    setTimeout(() => cartBox.classList.remove("modal-open-medium"), 450);
-  }, 200);
-
-});
+document.getElementById("checkoutBackBtn").onclick = () => {
+  if (orderSending || checkoutOpening || !isDialogVisible(checkoutModal) ||
+      checkoutModal.classList.contains("flower-overlay-closing")) return;
+  // The destination is another modal: swap synchronously, keep the body locked.
+  cartBox.classList.remove("modal-open-heavy", "modal-open-medium");
+  checkoutModal.style.display = "none";
+  cartModal.style.display = "flex";
+  lockBody();
+};
 
 let pendingSheetData = null;
 
@@ -7420,7 +7412,7 @@ document.addEventListener("click", (e) => {
     show(shareModal,true);lockBody();
   };
   window.onFlowerOrderPngReady_=()=>{ if (!shareModal.hidden) $('chooseMaxChannel').disabled=!generatedFile; };
-  bindPanelButton('closeShareChannel',closeShare);
+  $('closeShareChannel').addEventListener('click',closeShare);
   shareModal.addEventListener('click',event=>{if(event.target===shareModal)closeShare();});
   $('chooseMaxChannel').addEventListener('click',()=>{
     if (!generatedFile || !api.proof(getOrder(shareId))) return;
@@ -7473,7 +7465,7 @@ document.addEventListener("click", (e) => {
     if (returnToInfo) $('flowerDataDialog').showModal();
   }
   bindPanelButton('flowerRestoreOrderBtn',()=>openRestore());
-  bindPanelButton('closeRestoreOrder',()=>closeRestore());
+  $('closeRestoreOrder').addEventListener('click',()=>closeRestore());
   restoreModal.addEventListener('click',event=>{if(event.target===restoreModal)closeRestore();});
   $('restoreOrderPhone').addEventListener('input',()=>{
     $('restoreOrderPhone').value=formatPhoneInput($('restoreOrderPhone').value);
@@ -7845,9 +7837,9 @@ document.addEventListener("click", (e) => {
     new MutationObserver(()=>{if(visible(savedModal)&&chatPushSupported()&&Notification.permission==='granted')void prepareChatPush();})
       .observe(savedModal,{attributes:true,attributeFilter:['style','aria-hidden','hidden']});
   }
-  bindPanelButton('closeOrderChat',()=>visible($('orderChatAttachmentViewer'))?closeAttachmentViewer():closeChat());
-  bindPanelButton('closeOrderChatAttachment',closeAttachmentViewer);
-  bindPanelButton('orderChatMaxBack',()=>closeChat());
+  $('closeOrderChat').addEventListener('click',()=>visible($('orderChatAttachmentViewer'))?closeAttachmentViewer():closeChat());
+  $('closeOrderChatAttachment').addEventListener('click',closeAttachmentViewer);
+  $('orderChatMaxBack').addEventListener('click',()=>closeChat());
   $('orderChatMaxContinue').addEventListener('click',()=>{
     if (!session) return;
     session.warning=false;$('orderChatMaxWarning').hidden=true;
@@ -8760,7 +8752,7 @@ document.addEventListener("click", (e) => {
   function initCartClear() {
     const button = $('clearCartBtn'), dialog = $('clearCartDialog');
     const canClear = () => {
-      if (getTopVisibleDialog() !== cartModal || cartBox.classList.contains('modal-hide') || !cart.length) return false;
+      if (getTopVisibleDialog() !== cartModal || cartModal.classList.contains('flower-overlay-closing') || !cart.length) return false;
       if (orderSending || readPendingOrderRequest()) {
         showToast('Дождитесь подтверждения текущего заказа');
         return false;

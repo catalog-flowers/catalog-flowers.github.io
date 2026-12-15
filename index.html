@@ -75,7 +75,7 @@
 
   <link
     rel="stylesheet"
-  href="./style.css?v=20261212-messenger21-browserfit10-adaptive10-splashguard10-opticalmotion10-cartpolish11-airreveal11-searchpolish10-popupsmooth10-crystalframe12-smoothexit10-smoothentrance12"
+  href="./style.css?v=20261212-messenger21-browserfit10-adaptive10-splashguard10-opticalmotion10-cartpolish11-airreveal11-searchpolish10-popupsmooth10-crystalframe12-smoothexit10-smoothentrance12-modalexit11"
   />
 
 
@@ -141,6 +141,8 @@
 #flowerChatPushEnable:not(:disabled):active { transform:translateY(1px); box-shadow:inset 0 1px 5px rgba(65,67,44,.22); }
 #flowerChatPushLater { display:block; margin:5px auto 0; min-height:44px; width:100%; border:0; background:transparent; color:#5f714a; font-weight:650 !important; font-size:17px !important; }
 #flowerChatPushPrompt button:focus-visible { outline:2px solid #65794b; outline-offset:3px; }
+/* Botanical Push Focus 1.0: initial focus on the heading, not a button. */
+#flowerChatPushTitle:focus { outline:none; }
 #flowerChatPushNotice { margin:10px 5px 0; color:#855126; font-size:13px; line-height:1.35; }
 #flowerChatPushNotice[hidden] { display:none !important; }
 @media (max-width:340px) { #flowerChatPushPrompt { padding:18px 10px 10px; border-radius:28px; } #flowerChatPushPrompt .fpw-description { margin-bottom:12px; } }
@@ -1223,16 +1225,16 @@
 <!-- Botanical Push Welcome: native dialog; the existing chat API handles subscription. -->
 <dialog id="flowerChatPushPrompt" aria-labelledby="flowerChatPushTitle" aria-describedby="flowerChatPushDescription">
   <div class="fpw-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-5-5.92V1.8h-2v.28A6 6 0 0 0 6 8c0 6-2 7-3 8h18c-1-1-3-2-3-8Z"/><path d="M9.5 19a2.5 2.5 0 0 0 5 0"/></svg></div>
-  <h2 id="flowerChatPushTitle">Не пропустить ответ продавца</h2>
+  <h2 id="flowerChatPushTitle" tabindex="-1" autofocus>Не пропустить ответ продавца</h2>
   <p id="flowerChatPushDescription" class="fpw-description">Уведомление придёт, даже когда каталог закрыт.</p>
   <button type="button" id="flowerChatPushEnable">Включить уведомления</button>
   <p id="flowerChatPushNotice" role="status" hidden></p>
-  <button type="button" id="flowerChatPushLater" autofocus>Не сейчас</button>
+  <button type="button" id="flowerChatPushLater">Не сейчас</button>
 </dialog>
 
 <script>
 if (!window.__flowerBrowserBlocked) {
-  document.write('<script src="./script.js?v=20261212-smart-chat30-messenger21-attachment10-browserfit10-pushchat1-badge1-chatcatchup1-iconbadge2-recovery10-directwebp21-integrity31-greeting10-push-open1-opticalmotion10-cartpolish11-popupsmooth10-smoothexit10-smoothentrance12-orderreliability10"><\/script>');
+  document.write('<script src="./script.js?v=20261212-smart-chat30-messenger21-attachment10-browserfit10-pushchat1-badge1-chatcatchup1-iconbadge2-recovery10-directwebp21-integrity31-greeting10-push-open1-opticalmotion10-cartpolish11-popupsmooth10-smoothexit10-smoothentrance12-orderreliability10-modalexit11"><\/script>');
 }
 </script>
 

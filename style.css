@@ -12583,3 +12583,15 @@ html.flower-catalog-preparing .qwen-blob {animation-play-state:paused;}
 @media (prefers-reduced-motion:reduce) {
   #popup.popup-closing {transition:none;}
 }
+
+/* Botanical Modal Smooth Exit 1.1 — same whole-overlay fade as the product popup. */
+:is(#cartModal, #checkoutModal, #savedOrdersModal).flower-overlay-closing {
+  opacity:0;
+  transition:opacity 140ms ease-out;
+}
+:is(#cartModal, #checkoutModal, #savedOrdersModal).flower-overlay-closing > * {
+  pointer-events:none;
+}
+@media (prefers-reduced-motion:reduce) {
+  :is(#cartModal, #checkoutModal, #savedOrdersModal).flower-overlay-closing {transition:none;}
+}

@@ -727,7 +727,7 @@ function flowerPhotoFallback(img, original, placeholder) {
         ...options, signal:controller.signal, credentials:'omit', redirect:'follow',
         cache:'no-store', referrerPolicy:'no-referrer',
       });
-      if (!response.ok) throw failure('Сервис заказов временно недоступен.','NETWORK_ERROR');
+      if (!response.ok) throw Object.assign(failure('Сервис заказов временно недоступен.','NETWORK_ERROR'), {httpStatus:response.status});
       return await response.json();
     } catch (error) {
       if (error?.name === 'AbortError') throw failure('Сервер отвечает слишком долго.', 'REQUEST_TIMEOUT');
@@ -765,20 +765,68 @@ function flowerPhotoFallback(img, original, placeholder) {
     // Chat / realtime requests are authenticated and checked by Apps Script.
     // A separate public settings request must not delay every chat operation.
     if (action === 'order_submit' || action === 'order_lookup') {
-      const config = await getConfig();
-      if (!config.prepared) throw failure('Владелец ещё не подготовил заказы цветов.', 'ORDERS_NOT_PREPARED');
+      let config;
+      try {
+        config = await getConfig();
+        if (!config.prepared) throw failure('Владелец ещё не подготовил заказы цветов.', 'ORDERS_NOT_PREPARED');
+      } catch (error) {
+        if (action === 'order_lookup') throw lookupFailure(error, 'CONFIG');
+        throw error;
+      }
       if (action === 'order_submit') {
         if (!config.ordersEnabled && !retry) throw failure('Каталог закрыт.', 'ORDERS_PAUSED');
         if (!uuidPattern.test(String(payload?.clientRequestId || ''))) throw failure('Не удалось сохранить идентификатор отправки.');
       }
     }
-    const result = await readJson(serverUrl(), {
-      method:'POST', body:JSON.stringify({...payload, source:ordersSource, action}),
-    }, timeoutMs);
-    if (result?.source !== source || result.ordersSource !== ordersSource || typeof result.success !== 'boolean') {
-      throw failure('Не получено подтверждение от сервера цветов.');
+    try {
+      const result = await readJson(serverUrl(), {
+        method:'POST', body:JSON.stringify({...payload, source:ordersSource, action}),
+      }, timeoutMs);
+      if (result?.source !== source || result.ordersSource !== ordersSource || typeof result.success !== 'boolean') {
+        throw failure('Не получено подтверждение от сервера цветов.');
+      }
+      return result;
+    } catch (error) {
+      if (action === 'order_lookup') throw lookupFailure(error, 'LOOKUP');
+      throw error;
     }
-    return result;
+  }
+  /* Botanical Order Reliability 1.0 — only the read-only checkout lookup retries. */
+  function lookupFailure(error, stage) {
+    const code = error?.code === 'FLOWER_ORDER_API' ? stage + '_RESPONSE' : safeLookupCode(error?.code);
+    return Object.assign(failure('Не удалось проверить номер.', code), {
+      lookupStage:stage, httpStatus:Number.isInteger(error?.httpStatus) ? error.httpStatus : undefined,
+    });
+  }
+  function safeLookupCode(value) {
+    return typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,59}$/.test(value) ? value : 'LOOKUP_UNEXPECTED';
+  }
+  function lookupTemporary(error) {
+    if (error?.httpStatus != null) {
+      return [408, 425, 429].includes(error.httpStatus) || (error.httpStatus >= 500 && error.httpStatus <= 599);
+    }
+    return isTemporaryReadFailure(error);
+  }
+  async function lookup(payload, {onRetry} = {}) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const started = Date.now();
+      try {
+        const result = await post('order_lookup', payload, {timeoutMs:30000});
+        if (result.success === false && !result.seasonClosed && result.code !== 'SEASON_CLOSED' && result.status !== 'season_closed') {
+          throw lookupFailure({code:result.code}, 'LOOKUP');
+        }
+        return result;
+      } catch (error) {
+        const detail = error?.lookupStage ? error : lookupFailure(error, 'LOOKUP');
+        detail.lookupAttempt = attempt;
+        // Never log a phone, order proof, raw response, URL or exception text.
+        console.warn('FLOWER_ORDER_LOOKUP_FAILED', {stage:detail.lookupStage, code:detail.code,
+          httpStatus:detail.httpStatus, attempt, elapsedMs:Date.now()-started});
+        if (attempt === 2 || !lookupTemporary(detail)) throw detail;
+        if (typeof onRetry === 'function') onRetry();
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    }
   }
   function requestId() {
     if (typeof window.crypto?.randomUUID === 'function') return window.crypto.randomUUID();
@@ -935,7 +983,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     if (order.syncState === 'unavailable') return 'ЗАКАЗ НЕДОСТУПЕН';
     return order.statusLabel || '';
   }
-  window.FlowerOrders=Object.freeze({isOnline:!!endpoint,source,ordersSource,seasonId,getConfig,post,requestId,
+  window.FlowerOrders=Object.freeze({isOnline:!!endpoint,source,ordersSource,seasonId,getConfig,post,lookup,requestId,
     orderPayload,mergeOrder,reconcileSummaries,proof,proofs,isOrderId,normalizeOrderId,isToken,statusText,receivingCity,isTemporaryReadFailure});
 })();
 ;
@@ -4108,18 +4156,23 @@ document.getElementById("createOrderBtn").onclick = async () => {
   try {
     const proofs = window.FlowerOrders.proofs(savedOrders);
     // Поиск по телефону всегда доступен, полные карточки только по ключу.
-    const data = await window.FlowerOrders.post("order_lookup", {phone,orders:proofs,phoneAddonLookup:true}, {timeoutMs:30000});
+    const data = await window.FlowerOrders.lookup({phone,orders:proofs,phoneAddonLookup:true}, {
+      onRetry: () => { btn.textContent = "Проверяем ещё раз…"; },
+    });
 
     if (isSeasonClosedResponse(data)) {
       showCatalogSeasonClosed(true);
       return;
     }
 
-    if (
-      !data ||
-      Array.isArray(data) ||
-      data.success !== true || data.lookupVersion !== CATALOG_CLIENT_LOOKUP_VERSION
-    ) {
+    // A longer lookup must never be applied to a different phone entered meanwhile.
+    if (phoneInput.value.trim().replace(/\D/g, "") !== phone) {
+      throw Object.assign(new Error("Номер изменён. Проверьте его и повторите."), {code:"LOOKUP_PHONE_CHANGED"});
+    }
+    if (!data || Array.isArray(data) || data.success !== true) {
+      throw Object.assign(new Error("Не получен результат поиска."), {code:"LOOKUP_RESPONSE"});
+    }
+    if (data.lookupVersion !== CATALOG_CLIENT_LOOKUP_VERSION) {
       const versionError = new Error(
         "Сервер поиска клиентов не обновлён"
       );
@@ -4208,7 +4261,12 @@ ${city ? `<div class="client-row">
   } catch (err) {
     const availabilityError = err?.code === "ORDER_AVAILABILITY_UNAVAILABLE" ||
       err?.code === "ORDER_AVAILABILITY_PAUSED";
-    if (!availabilityError) console.error("Не удалось проверить клиента", err);
+    const safeCode = typeof err?.code === "string" && /^[A-Z][A-Z0-9_]{0,59}$/.test(err.code)
+      ? err.code : "LOOKUP_RESULT_INVALID";
+    const stage = err?.lookupStage === "CONFIG" ? "CONFIG" : "LOOKUP";
+    const http = Number.isInteger(err?.httpStatus) ? ` / HTTP ${err.httpStatus}` : "";
+    if (!availabilityError) console.warn("FLOWER_CHECKOUT_LOOKUP_FAILED", {stage, code:safeCode,
+      httpStatus:err?.httpStatus, attempt:err?.lookupAttempt || 1});
 
     orderSending = false;
     btn.classList.remove("loading-btn");
@@ -4223,11 +4281,16 @@ ${city ? `<div class="client-row">
       } else showToast(err.message);
       return;
     }
-    showToast(
-      err && err.code === "CLIENT_LOOKUP_VERSION_MISMATCH"
-        ? "⚠️ Сервер каталога не обновлён. Заказ не отправлен"
-        : "⚠️ Не удалось проверить номер. Повторите ещё раз",
-    );
+    const message = safeCode === "CLIENT_LOOKUP_VERSION_MISMATCH"
+      ? "Сервер каталога не обновлён. Заказ не отправлен."
+      : safeCode === "LOOKUP_PHONE_CHANGED"
+        ? "Номер изменён. Проверьте его и повторите."
+        : "Не удалось проверить номер. Корзина сохранена. Повторите ещё раз.";
+    if (orderSubmitError) {
+      orderSubmitError.textContent = `${message} Код: ${stage}/${safeCode}${http}`;
+      orderSubmitError.hidden = false;
+    }
+    showToast("⚠️ " + message);
     return;
   }
 

@@ -438,6 +438,11 @@ function flowerPhotoFallback(img, original, placeholder) {
     wideHeader.addEventListener?.('change', event => positionSavedOrdersBanner(event.matches));
   }
   let panelPressPending = null;
+  const immediatePanelIds = new Set([
+    "openCartBtn", "flowerMiniCartButton", "checkoutBtn", "infoToggle",
+    "flowerCategoryToggle", "savedOrdersBanner",
+  ]);
+  const immediatePanelPresses = new WeakSet();
   function afterPanelPress(control, action, stillCurrent) {
     if (!control || typeof action !== 'function') return;
     const available = () => control.isConnected !== false && !control.disabled && !control.hidden &&
@@ -448,6 +453,17 @@ function flowerPhotoFallback(img, original, placeholder) {
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (!mobile || reduced) { action(0); return; }
     const duration = 100;
+    if (immediatePanelIds.has(control.id) || control.matches?.(".flower-filter, .saved-order-row")) {
+      if (immediatePanelPresses.has(control) || (typeof stillCurrent === "function" && !stillCurrent())) return;
+      immediatePanelPresses.add(control);
+      control.classList.add('flower-panel-press');
+      setTimeout(() => {
+        immediatePanelPresses.delete(control);
+        control.classList.remove('flower-panel-press');
+      }, duration);
+      action(0);
+      return;
+    }
     panelPressPending = control;
     control.classList.add('flower-panel-press');
     setTimeout(() => {
@@ -3763,9 +3779,17 @@ function renderCart() {
 /* OPEN CART */
 
 let cartOpening = false;
-function openCartFrom(control) {
+let cartOpeningTouch = null;
+
+function isCartTouchClick(event) {
+  return event?.isTrusted && event.detail > 0 &&
+    (event.pointerType === "touch" ||
+      (!event.pointerType && event.sourceCapabilities?.firesTouchEvents === true));
+}
+
+function openCartFrom(control, event) {
   if (cartOpening || isDialogVisible(cartModal)) return;
-  window.FlowerUI.afterPanelPress(control, (pressDelay) => {
+  window.FlowerUI.afterPanelPress(control, () => {
     if (cartOpening || isDialogVisible(cartModal)) return;
     cartOpening = true;
     vibrate(15);
@@ -3776,19 +3800,20 @@ function openCartFrom(control) {
 
     lockBody();
 
-    setTimeout(() => {
-      cartModal.style.display = "flex";
-      cartOpening = false;
-    }, 110 - pressDelay);
-
     cartBox.classList.add("modal-open-heavy");
+    // Повторный тап по месту открытия может попасть на фон уже открытой корзины.
+    cartOpeningTouch = isCartTouchClick(event)
+      ? { x: event.clientX, y: event.clientY, until: performance.now() + 450 }
+      : null;
+    cartModal.style.display = "flex";
+    cartOpening = false;
 
     setTimeout(() => {
       cartBox.classList.remove("modal-open-heavy");
     }, 700);
   });
 }
-document.getElementById("openCartBtn").onclick = () => openCartFrom(document.getElementById("openCartBtn"));
+document.getElementById("openCartBtn").onclick = (event) => openCartFrom(event.currentTarget, event);
 
 /* CHECKOUT */
 
@@ -3812,6 +3837,7 @@ document.getElementById("checkoutBtn").onclick = () => {
     // Replace both panels in one frame. Do not leave an empty blurred backdrop
     // or briefly unlock scrolling between two full-screen windows.
     checkoutBox.classList.remove("modal-open-medium");
+    cartOpeningTouch = null;
     cartModal.style.display = "none";
     checkoutModal.style.display = "flex";
     lockBody();
@@ -4559,6 +4585,7 @@ function closeFlowerOverlay(modal, afterClose) {
 }
 function closeCartToCatalog(restorePosition = false) {
   if (checkoutOpening) return;
+  cartOpeningTouch = null;
   closeFlowerOverlay(cartModal, () => {
     cartModal.style.display = "none";
     unlockBody();
@@ -4577,8 +4604,12 @@ function closeCheckoutToCatalog() {
     unlockBody();
   });
 }
-cartModal.addEventListener("click", (e) => {
-  if (e.target === cartModal) closeCartToCatalog();
+cartModal.addEventListener("click", (event) => {
+  if (event.target !== cartModal) return;
+  if (cartOpeningTouch && performance.now() < cartOpeningTouch.until &&
+      isCartTouchClick(event) &&
+      Math.hypot(event.clientX - cartOpeningTouch.x, event.clientY - cartOpeningTouch.y) <= 24) return;
+  closeCartToCatalog();
 });
 checkoutModal.addEventListener("click", (e) => {
   if (e.target === checkoutModal) closeCheckoutToCatalog();
@@ -6057,7 +6088,7 @@ loadCatalogData()
       return;
     }
 
-    const minPreparationDelay = Math.max(0, 1500 - (performance.now() - (window.__botanicalPreparationStart ?? 0)));
+    const minPreparationDelay = Math.max(0, 650 - (performance.now() - (window.__botanicalPreparationStart ?? 0)));
     window.BotanicalPerf?.mark("artificialWaitMs", minPreparationDelay);
     if (minPreparationDelay) await new Promise(resolve => setTimeout(resolve, minPreparationDelay));
     if (document.querySelector(".header")?.classList.contains("season-closed")) return;
@@ -6111,7 +6142,7 @@ loadCatalogData()
       loadingFlower.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(${scale})`;
 
       setTimeout(finishPreparation, 580);
-    }, 480); // Сохраняем исходную паузу для фоновой подготовки и плавности.
+    }, 60); // Короткая пауза перед перелётом после подготовки.
   })
   .catch(() => {
     showCatalogConnectionError(
@@ -8820,7 +8851,7 @@ document.addEventListener("click", (e) => {
     document.body.classList.toggle('flower-mini-cart-visible', !mainVisible);
   }
   function initMiniCart() {
-    miniButton.addEventListener('click', () => openCartFrom(miniButton));
+    miniButton.addEventListener('click', event => openCartFrom(miniButton, event));
     const totalsObserver = new MutationObserver(syncMiniCart);
     for (const node of [mainCount, mainPrice]) totalsObserver.observe(node, {childList: true, characterData: true, subtree: true});
     if ('IntersectionObserver' in window) {

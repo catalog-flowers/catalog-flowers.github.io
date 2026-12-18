@@ -3151,7 +3151,7 @@ function catalogGeometry() {
   const columns = style.gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length;
   const gap = parseFloat(style.rowGap) || 0;
   const width = catalog.clientWidth;
-  return {columns: Math.max(1, Math.min(3, columns || (innerWidth >= 560 ? 3 : 2))), gap, width};
+  return {columns: Math.max(1, Math.min(4, columns || (innerWidth >= 900 ? 4 : innerWidth >= 560 ? 3 : 2))), gap, width};
 }
 function configureCatalogGeometry() {
   const g = catalogGeometry();
@@ -7036,8 +7036,11 @@ document.addEventListener("click", (e) => {
     const baseAt=time(order.lastAt),events=new Set(),rows=[...state.rows.values()];
     const baseIncomingAt=time(order.lastIncomingAt??order.lastAt);
     const lastIncoming=state.rows.get(order.lastIncomingMessageId);
-    const baseRead=state.readIds.has(order.lastIncomingMessageId)||
-      (state.readAt>0&&baseIncomingAt<=state.readAt)||lastIncoming?.locallyRead||lastIncoming?.readByClient;
+    // A read boundary covers the summary. A late archive ID covers only its own event.
+    const through=state.readAt>0&&baseIncomingAt<=state.readAt;
+    const tailRead=state.readIds.has(order.lastIncomingMessageId)||lastIncoming?.locallyRead||lastIncoming?.readByClient;
+    const remaining=through?0:Math.max(0,(Number(order.unread)||0)-(tailRead?1:0));
+    const baseRead=through||(tailRead&&!remaining);
     let lastAt=order.lastAt,lastMessage=order.lastMessage;
     const baseTechnical=!baseRead&&order.unreadTechnical===true;
     let unreadTechnical=baseTechnical;
@@ -7054,7 +7057,7 @@ document.addEventListener("click", (e) => {
       }
     }
     return {...order,lastAt,lastMessage,unreadTechnical,
-      unread:(baseRead?0:Number(order.unread)||0)+events.size+Number(unreadTechnical&&!baseTechnical)};
+      unread:remaining+events.size+Number(unreadTechnical&&!baseTechnical)};
   }
   function paintChatSummary(){
     renderSavedOrdersSummary();
@@ -7836,6 +7839,8 @@ document.addEventListener("click", (e) => {
     $('orderChatFilePreview').hidden=true;$('orderChatMaxWarning').hidden=true;
     updateChatHeader(order);
     showChatError('');
+    // Capture the pending server acknowledgement before cached rendering records displayed IDs.
+    if(current.active&&!receiptPending)current.unread=Number(summaryView(order).unread)||0;
     if ((!receiptPending||order.chatActive===true) && cached &&
         (cached.active&&order.chatActive!==false || !cached.active&&order.chatActive!==true)) {
       renderHistory(current,window.FlowerPocketBase&&order.chatActive
@@ -7849,7 +7854,6 @@ document.addEventListener("click", (e) => {
     $('orderChatLoading').hidden=current.hasHistory;
     show(chatModal,true);lockBody();scrollChatToEnd(current);
     if(current.active&&!receiptPending){
-      current.unread=Number(summaryView(order).unread)||0;
       rememberRead(order);
     }
     refreshAttachmentHint(current);configureComposer(current);
@@ -8842,8 +8846,12 @@ document.addEventListener("click", (e) => {
       if(watch){watch.synced=false;watch.pendingTextsPulled=false;}
       realtimeDirty.delete(current.access.orderId);
       pullPendingRealtimeText(current);
-      // If a write/read is already in flight, let the existing dirty-signal path reconcile afterwards.
+      // Reconcile on SSE-ready, or use the existing fallback if it stays down.
+      const reconnecting=realtimeWatches.get(current.access.orderId);
+      const deferUntilReady=current.historyVerified&&!current.receiptPending&&
+        reconnecting?.role==='chat'&&reconnecting.generation>0&&!reconnecting.ready&&reconnecting.access.chatToken===current.access.chatToken;
       if(current.loading||current.busy)realtimeSignal(current.access.orderId);
+      else if(deferUntilReady)scheduleChatPolling(current);
       else void loadChat(current);
       queueChatDrain(current,0);
     }

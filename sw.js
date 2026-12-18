@@ -119,6 +119,9 @@ function resumePhotoFlow() {
 
 
 const pending = new Map();
+const promoteBackgroundPhoto = new Map();
+let backgroundPhotoHeaders = Promise.resolve();
+const startupPhotoHandoffs = new Set();
 const recovering = new Map();
 const primeQueue = new Set();
 const priming = new Set();
@@ -226,7 +229,36 @@ function photoAllowed(clientId, value) {
 }
 
 // A cache hit or completed cache.put is different from a successful HTTP fetch.
-async function cachePhoto(request, mayStore, forceRefresh = false, channel='thumbnail') {
+/* Startup pages and this worker share a lock only for the same public photo URL.
+   Response delivery is independent from the asynchronous persistent write. */
+async function cachePhoto(request, mayStore, forceRefresh = false, channel='thumbnail', pacedHeaders=false) {
+  if (!self.navigator?.locks?.request || !startupPhotoHandoffs.has(request.url) || !managedPhoto(request.url))
+    return cachePhotoUnlocked(request,mayStore,forceRefresh,channel,pacedHeaders);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(),8000);
+  let settled = false;
+  return new Promise((resolve,reject) => {
+    self.navigator.locks.request('flower-photo-startup:' + request.url,{signal:controller.signal},async () => {
+      clearTimeout(timer);
+      // Joining an already scheduled repair must release this startup lock first.
+      if (!forceRefresh && recovering.has(request.url)) {
+        settled = true; resolve(cachePhotoUnlocked(request,mayStore,false,channel,pacedHeaders)); return;
+      }
+      const result = await cachePhotoUnlocked(request,mayStore,forceRefresh,channel,pacedHeaders);
+      settled = true; resolve(result);
+      await result.stored;
+      startupPhotoHandoffs.delete(request.url);
+    }).catch(error => {
+      clearTimeout(timer);
+      if (!settled) {
+        // Bounded acquisition: normal photo loading survives a suspended peer.
+        cachePhotoUnlocked(request,mayStore,forceRefresh,channel,pacedHeaders).then(resolve,reject);
+      }
+    });
+  });
+}
+
+async function cachePhotoUnlocked(request, mayStore, forceRefresh = false, channel='thumbnail', pacedHeaders=false) {
   const url = request.url;
   // Ordinary requests join an in-progress repair rather than racing an older cache entry.
   const joinRepair = async () => {
@@ -252,39 +284,74 @@ async function cachePhoto(request, mayStore, forceRefresh = false, channel='thum
   if(!flowRestored)await restorePhotoFlow();
   if (!forceRefresh && recovering.has(url)) return joinRepair();
   const joined = pending.has(url);
+  const foreground = channel === 'thumbnail' || channel === 'original';
+  if (joined && foreground) promoteBackgroundPhoto.get(url)?.(channel);
   if (!joined) {
-    const foreground=channel==='thumbnail'||channel==='original';
-    const held=deferPhoto(channel,Date.now(),foreground?url:'');
-    if(held)return held;
-    if(!foreground)flowActive++;
-    if(diagnosticClients.size)flowTrack(url,channel);
+    let counted = false;
     const task = (async () => {
-      // PocketBase serves CORS headers. One GET lets us check the real status.
-      const response = await fetch(new Request(url, {
-        mode:'cors', credentials:'omit', cache:forceRefresh?'reload':'default',
-      }));
-      const rate=response.status===429?rejectPhotoRate(url,response,Date.now()):null;
-      if(rate)await flowSave;
-      const stored = verifiedPhoto(response) ? cache.put(request, response.clone()).then(
-        () => ({ok:true,at:Date.now()}),
-        error => ({ok:false,reason:error?.name==='QuotaExceededError'?'quota':'storage'})
-      ) : Promise.resolve(rate||{ok:false,reason:'response',httpStatus:response.status});
-      return { response, stored };
+      let lane = channel;
+      let releaseHeaders;
+      if (pacedHeaders && !foreground) {
+        // Observe the previous status before issuing another background GET.
+        // Bodies and CacheStorage writes can still finish concurrently.
+        const previousHeaders = backgroundPhotoHeaders;
+        const headers = new Promise(resolve => { releaseHeaders = resolve; });
+        backgroundPhotoHeaders = previousHeaders.then(() => headers);
+        if (forceRefresh) {
+          await previousHeaders;
+        } else {
+          const promoted = new Promise(resolve => { promoteBackgroundPhoto.set(url, resolve); });
+          lane = await Promise.race([previousHeaders.then(() => channel), promoted]);
+          promoteBackgroundPhoto.delete(url);
+          // A newly visible tile can skip the wait without sending a second GET.
+          if (lane !== channel) releaseHeaders();
+        }
+      }
+      const visible = lane === 'thumbnail' || lane === 'original';
+      try {
+        const held = deferPhoto(lane, Date.now(), visible ? url : '');
+        if (held) return held;
+        if (!visible) { flowActive++; counted = true; }
+        if (diagnosticClients.size) flowTrack(url,lane);
+
+        // Bound the time spent waiting for headers so a stalled background
+        // request cannot hold the entire queue. Visible loads keep their path.
+        const abort = pacedHeaders && !visible && typeof AbortController === 'function' ? new AbortController() : null;
+        const deadline = abort ? setTimeout(() => abort.abort(), 15000) : null;
+        let response;
+        try {
+          response = await fetch(new Request(url, {
+            mode:'cors', credentials:'omit', cache:forceRefresh?'reload':'default', signal:abort?.signal,
+          }));
+        } finally {
+          if (deadline !== null) clearTimeout(deadline);
+        }
+        const rate = response.status === 429 ? rejectPhotoRate(url,response,Date.now()) : null;
+        releaseHeaders?.();
+        if (rate) await flowSave;
+        const stored = verifiedPhoto(response) ? cache.put(request, response.clone()).then(
+          () => ({ok:true,at:Date.now()}),
+          error => ({ok:false,reason:error?.name==='QuotaExceededError'?'quota':'storage'})
+        ) : Promise.resolve(rate||{ok:false,reason:'response',httpStatus:response.status});
+        return {response, stored, source:'network'};
+      } finally {
+        releaseHeaders?.();
+      }
     })();
     pending.set(url, task);
     task.then(result => result.stored).finally(() => {
-      if(!foreground)flowActive--;
+      if (counted) flowActive--;
       if (pending.get(url) === task) pending.delete(url);
     }).catch(() => undefined);
   }
   const result = await pending.get(url);
-  return { response: result.response.clone(), stored: result.stored, source: joined?'joined':'network' };
+  return {response:result.response.clone(), stored:result.stored, source:joined && result.source === 'network' ? 'joined' : result.source};
 }
 
 // A real tile error is evidence of a suspect entry, not proof of a corrupt file.
 // Fetch afresh, bypass the HTTP cache and replace only after a cacheable response.
 // In particular, do not delete healthy cache entries en masse.
-async function repairPhoto(url) {
+async function repairPhoto(url, pacedHeaders) {
   const joined=recovering.has(url);
   if (!joined) {
     const task=(async()=>{
@@ -293,7 +360,7 @@ async function repairPhoto(url) {
         await previous.then(r=>r.stored).catch(()=>undefined);
         if (pending.get(url)===previous) pending.delete(url);
       }
-      return cachePhoto(new Request(url,{mode:'no-cors',credentials:'omit',cache:'reload'}),true,true,'recovery');
+      return cachePhoto(new Request(url,{mode:'no-cors',credentials:'omit',cache:'reload'}),true,true,'recovery',pacedHeaders);
     })();
     recovering.set(url,task);
     task.then(r=>r.stored).finally(()=>{if(recovering.get(url)===task)recovering.delete(url);}).catch(()=>undefined);
@@ -334,6 +401,8 @@ self.addEventListener('message', event => {
   if (event.data?.type === 'flower-product-photos' && Array.isArray(event.data.urls)) {
     const urls = [...new Set(event.data.urls.slice(0, 5000).map(publicPhoto).filter(url => url && managedPhoto(url)))];
     allowedByClient.set(client, new Set(urls));
+    if(Array.isArray(event.data.startupUrls))for(const url of event.data.startupUrls.slice(0,24))
+      if(startupPhotoHandoffs.size<5000&&allowedByClient.get(client).has(url))startupPhotoHandoffs.add(url);
     if(event.data.adaptive===1){flowClients.add(client);event.waitUntil(restorePhotoFlow().then(flowNotice));}
     if (event.data.diagnostics) diagnosticClients.add(client); else diagnosticClients.delete(client);
     if (urls.length && event.data.warm === true) event.waitUntil(primePhotos(urls.slice(0, 24)));
@@ -345,10 +414,11 @@ self.addEventListener('message', event => {
     }
     const urls = [...new Set(event.data.urls.slice(0,12).map(publicPhoto).filter(url => url && photoAllowed(client,url)))];
     const refresh=event.data.refresh===true;
+    const pacedHeaders=event.data.adaptive===1 && event.data.pacedHeaders===1;
     event.waitUntil((async () => {
       const results = await Promise.all(urls.map(async url => {
         try {
-          const attempt=()=>refresh?repairPhoto(url):cachePhoto(new Request(url,{mode:'no-cors',credentials:'omit'}),true,false,'background');
+          const attempt=()=>refresh?repairPhoto(url,pacedHeaders):cachePhoto(new Request(url,{mode:'no-cors',credentials:'omit'}),true,false,'background',pacedHeaders);
           let result=await attempt(), saved=await result.stored;
           // Older pages can wait on one shared local deadline instead of spending their URL budget immediately.
           const legacyDeadline=event.data.adaptive!==1&&saved.deferred?Date.now()+15000:0;

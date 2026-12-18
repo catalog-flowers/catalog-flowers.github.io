@@ -355,7 +355,24 @@ window.FLOWER_CATALOG_ENDPOINT = "https://script.google.com/macros/s/AKfycbwoi-L
 
 /* Botanical Smart Photo 2.0 — presentation URLs only, source data unchanged. */
 /* Botanical Smart Photo Sync 2.0 — direct WebP variants; legacy URLs still work. */
+/* Botanical Photo Compute 1.0: bounded pure-string memo, independent of product IDs. */
+const flowerPhotoMemo = new Map();
+let flowerPhotoMemoChars = 0;
 function flowerPhotoVariants(value) {
+  const key = String(value || '');
+  if (flowerPhotoMemo.has(key)) return flowerPhotoMemo.get(key).value;
+  const parsed = flowerParsePhotoVariants(key);
+  const cost = key.length + (parsed ? parsed.canonical.length + parsed.small.length + parsed.medium.length : 0);
+  if (cost <= 8192) {
+    while (flowerPhotoMemo.size >= 1024 || flowerPhotoMemoChars + cost > 262144) {
+      const oldest = flowerPhotoMemo.keys().next().value;
+      flowerPhotoMemoChars -= flowerPhotoMemo.get(oldest).cost; flowerPhotoMemo.delete(oldest);
+    }
+    flowerPhotoMemo.set(key, {value:parsed, cost}); flowerPhotoMemoChars += cost;
+  }
+  return parsed;
+}
+function flowerParsePhotoVariants(value) {
   try {
     const url = new URL(String(value || ''));
     if (url.origin !== 'https://server-flower.duckdns.org' || url.username || url.password || url.hash ||
@@ -387,6 +404,43 @@ function flowerPhotoUrl(value, size = '') {
     return url.href;
   } catch { return source; }
 }
+/* Botanical Photo Single Flight 1.0: immediate page-owned startup, no wait for SW. */
+const flowerStartupPending = new Set();
+function flowerStartupPhoto(value) {
+  return Boolean(window.FlowerPhotoCache) && !navigator.serviceWorker?.controller && Boolean(navigator.locks?.request) &&
+    typeof caches !== 'undefined' && Boolean(flowerPhotoVariants(value));
+}
+function flowerLoadStartupPhoto(img) {
+  if (!img || img.getAttribute('src')) return;
+  const url = img.dataset.photoUrl;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  img.dataset.startupPending = '1';
+  flowerStartupPending.add(url);
+  void navigator.locks.request('flower-photo-startup:' + url, {signal:controller.signal}, async () => {
+    let cache;
+    try { cache = await caches.open('flower-product-images-v1'); } catch { /* Optional storage. */ }
+    let stored = Promise.resolve();
+    let response = await cache?.match(url).catch(() => null);
+    if (!response?.ok || response.type === 'opaque' || !/^image\//i.test(response.headers.get('Content-Type') || '')) {
+      response = await fetch(url, {mode:'cors',credentials:'omit',signal:controller.signal});
+      if (!response.ok || !/^image\//i.test(response.headers.get('Content-Type') || '')) throw Error('photo unavailable');
+      // Cache the readable response once; the SW and other tabs join this same lock.
+      try { stored = cache?.put(url, response.clone()).catch(() => undefined) || Promise.resolve(); } catch { /* Display still succeeds without persistence. */ }
+    }
+    const blob = URL.createObjectURL(await response.blob());
+    const revoke = () => { URL.revokeObjectURL(blob); img.removeEventListener('load',revoke); img.removeEventListener('error',revoke); };
+    img.addEventListener('load',revoke); img.addEventListener('error',revoke);
+    img.dataset.startupBlob = blob;
+    delete img.dataset.startupPending;
+    img.src = blob;
+    await stored; // Hold the shared lease through persistence, without delaying display.
+  }).catch(() => {
+    delete img.dataset.startupPending;
+    img.src = url; // Original IMG / Recovery path, including CORS failure and unavailable storage.
+  }).finally(() => {clearTimeout(timer);flowerStartupPending.delete(url);});
+}
+
 function flowerPhotoFallback(img, original, placeholder) {
   const current = img.getAttribute('src');
   if (!current || current === placeholder) return;
@@ -1023,7 +1077,7 @@ function flowerPhotoFallback(img, original, placeholder) {
   function publish(warm = false) {
     const controller = serviceWorker.controller;
     if (!controller) return false;
-    try { controller.postMessage({ type: 'flower-product-photos', urls, warm, adaptive:1, diagnostics:Boolean(window.BotanicalPerf) }); }
+    try { controller.postMessage({ type: 'flower-product-photos', urls, warm, startupUrls:typeof flowerStartupPending==='undefined'?[]:[...flowerStartupPending], adaptive:1, diagnostics:Boolean(window.BotanicalPerf) }); }
     catch { return false; }
     lastPublishedController = controller; lastPublishedUrls = urls;
     return true;
@@ -1039,6 +1093,7 @@ function flowerPhotoFallback(img, original, placeholder) {
 
   const pendingPhotoPorts=new Set();
   window.FlowerPhotoCache = {
+    loadStartupPhoto:typeof flowerLoadStartupPhoto==="function"?flowerLoadStartupPhoto:undefined,
     releaseInterruptedAfterPause(flow){
       if(!flow?.until)return;
       for(const ticket of pendingPhotoPorts)if(ticket.started<=flow.updated)ticket.shorten(flow.until+1800);
@@ -1070,7 +1125,7 @@ function flowerPhotoFallback(img, original, placeholder) {
         pendingPhotoPorts.add(ticket);
         timer=setTimeout(()=>finish(null),45000);
         channel.port1.onmessage=event=>finish(event.data?.protocol===3?event.data:null);
-        try {controller.postMessage({type:'flower-photo-prefetch',protocol:3,adaptive:1,urls:batch,refresh},[channel.port2]);}
+        try {controller.postMessage({type:'flower-photo-prefetch',protocol:3,adaptive:1,pacedHeaders:1,urls:batch,refresh},[channel.port2]);}
         catch {channel.port2.close();finish(null);}
       });
       if(result?.needPhotoCatalog&&!republished&&controller===serviceWorker.controller&&publish(false))
@@ -1098,7 +1153,7 @@ function flowerPhotoFallback(img, original, placeholder) {
   });
   window.addEventListener('online',resumeBotanicalPhotoFlow);
   window.addEventListener('pageshow',event=>{if(event.persisted)resumeBotanicalPhotoFlow();});
-  serviceWorker.register('./sw.js?v=20261213-photo-integrity31-push-open1-20261215-photo-flow12-rc1', { scope: './' }).catch(() => undefined);
+  serviceWorker.register('./sw.js?v=20261213-photo-integrity31-push-open1-20261215-photo-flow12-rc1-20261218-balance20-combined-client-balance20-rc2-combined-client', { scope: './' }).catch(() => undefined);
 
 
 })();
@@ -2740,7 +2795,7 @@ function waitForInitialProductImages(limit = 24, timeoutMs = 8000) {
       const settle = async () => {
         // The existing error handler may replace a failed thumbnail with its original.
         // Wait for that replacement rather than treating the first error as final.
-        if (finished || !img.complete || done.has(img) || decoding.has(img)) return;
+        if (finished || img.dataset.startupPending || !img.complete || done.has(img) || decoding.has(img)) return;
         decoding.add(img);
         if (img.naturalWidth && typeof img.decode === 'function') await img.decode().catch(() => undefined);
         decoding.delete(img);
@@ -3334,7 +3389,7 @@ function createCatalogCards(start, end) {
   <div class="product-image">
 
   <img
-    src="${escapeHtml(flowerPhotoUrl(product.image, '400x0'))}"
+    ${flowerStartupPhoto(product.image) ? '' : 'src="'+escapeHtml(flowerPhotoUrl(product.image, '400x0'))+'"'}
     data-photo-url="${escapeHtml(flowerPhotoUrl(product.image, '400x0'))}"
     alt="${escapeHtml(product.title)}"
     width="104"
@@ -3578,7 +3633,7 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
 
     if (img && imageBox) {
       const showImage = () => {
-        const source=img.getAttribute('src');
+        const source=img.getAttribute('src')===img.dataset.startupBlob ? img.dataset.photoUrl : img.getAttribute('src');
         if (!source || !img.naturalWidth) return;
         if (img.dataset.failedThumb && source===(flowerPhotoVariants(product.image)?.medium || flowerPhotoUrl(product.image))) {
           window.BotanicalPerf?.photoOutcome('fallbackLoaded',img.dataset.photoUrl);
@@ -3590,7 +3645,7 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
         img.classList.add("loaded");
       };
       const showImageFallback = () => {
-        const source=img.getAttribute('src');
+        const source=img.getAttribute('src')===img.dataset.startupBlob ? img.dataset.photoUrl : img.getAttribute('src');
         if (!source || !img.complete || img.naturalWidth>0) return;
         const placeholder=window.FlowerPrototype?.isOnline && window.FlowerPrototype.photoPlaceholder;
         if (source===placeholder) return;
@@ -3612,6 +3667,7 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
 
       img.addEventListener("load", showImage);
       img.addEventListener("error", showImageFallback);
+      window.FlowerPhotoCache?.loadStartupPhoto?.(img);
       if (img.getAttribute("src") && img.complete) {
         if (img.naturalWidth > 0) {
           showImage();
@@ -6765,6 +6821,9 @@ document.addEventListener("click", (e) => {
   }
   function connect({authorize,role,onEvent,onState}) {
     if(typeof window.EventSource!=='function')return ()=>{};
+    const connectionHidden=()=>typeof document!=='undefined'&&document.hidden;
+    const connectionOffline=()=>typeof navigator!=='undefined'&&navigator.onLine===false;
+    const visibilityTarget=typeof document==='undefined'?null:document;
     let stopped=false,source=null,session=null,timer=null,attempt=0,epoch=0,ready=false,readyAt=0,abort=null,quickRecoveryUsed=false;
     const state=value=>{if(ready!==value){ready=value;readyAt=value?Date.now():0;onState(value);}};
     const clear=()=>{
@@ -6776,10 +6835,10 @@ document.addEventListener("click", (e) => {
     };
     const retry=(healthyDisconnect=false)=>{
       clear();
-      if(!stopped)timer=setTimeout(start,healthyDisconnect?250:Math.min(60000,15000*Math.pow(2,Math.min(attempt++,2))));
+      if(!stopped&&!connectionHidden()&&!connectionOffline())timer=setTimeout(start,healthyDisconnect?250:Math.min(60000,15000*Math.pow(2,Math.min(attempt++,2))));
     };
     async function start(){
-      if(stopped)return;
+      if(stopped||connectionHidden()||connectionOffline())return;
       const current=++epoch;
       try{
         if(!session||session.until<=Date.now()+30000){
@@ -6790,7 +6849,7 @@ document.addEventListener("click", (e) => {
              (role!=='seller'&&!/^[a-z0-9]{15}$/.test(next.orderRecordId)))throw Error('realtime unavailable');
           session={token:next.token,id:next.orderRecordId,until:Date.now()+840000,fastText:next.fastText===true};
         }
-        if(stopped||current!==epoch)return;
+        if(stopped||current!==epoch||connectionHidden()||connectionOffline())return;
         const topics=role==='seller'?['flower_orders/*','flower_messages/*']:
           ['flower_orders/'+session.id,...(role==='chat'?['flower_messages/*']:[])];
         const stream=new window.EventSource(origin+'/api/realtime');
@@ -6833,8 +6892,20 @@ document.addEventListener("click", (e) => {
         });
       }catch{if(current===epoch)retry();}
     }
+    const resumeConnection=()=>{
+      if(connectionHidden()||connectionOffline()){
+        if(!ready)clear(); // Keep an already authorized healthy stream alive.
+      }else if(!stopped&&!source){clear();void start();}
+    };
+    visibilityTarget?.addEventListener?.('visibilitychange',resumeConnection);
+    window.addEventListener?.('online',resumeConnection);
+    window.addEventListener?.('offline',resumeConnection);
     void start();
-    const stop=()=>{stopped=true;clear();session=null;};
+    const stop=()=>{stopped=true;clear();session=null;
+      visibilityTarget?.removeEventListener?.('visibilitychange',resumeConnection);
+      window.removeEventListener?.('online',resumeConnection);
+      window.removeEventListener?.('offline',resumeConnection);
+    };
     async function fastRequest(path,orderId,body) {
       if(stopped||!session?.fastText||session.until<=Date.now()||role==='state'||
          (path!=='send_text'&&!ready)||
@@ -7782,6 +7853,7 @@ document.addEventListener("click", (e) => {
   const PUSH_DISMISS_PREFIX='flowerChatPushWelcomeDismissedV2:';
   const pushDismissedOrders=new Set();
   let pushPublicKey='',pushSubscribedOrders='',pushRegistration=null,pushConfigRequest=null;
+  let pushKeyCheckedAt = null; // Only Push-key absence; checkout config retains its 15-second TTL.
   let pushPromptSession=null,pushPromptBusy=false;
   function chatPushSupported(){
     return 'serviceWorker' in navigator&&'Notification' in window&&'PushManager' in window;
@@ -7816,9 +7888,11 @@ document.addEventListener("click", (e) => {
   }
   async function getChatPushKey(){
     if(pushPublicKey)return true;
+    if(pushKeyCheckedAt !== null && Date.now()-pushKeyCheckedAt < 60000)return false;
     if(!pushConfigRequest){
       pushConfigRequest=(async()=>{
         const config=await api.getConfig();
+        pushKeyCheckedAt = Date.now();
         if(!/^[A-Za-z0-9_-]{87}$/.test(config.pushPublicKey||''))return false;
         pushPublicKey=config.pushPublicKey;return true;
       })().catch(()=>false).finally(()=>{pushConfigRequest=null;});
@@ -8723,6 +8797,7 @@ document.addEventListener("click", (e) => {
   });
   input.addEventListener('blur',()=>{if(session)void maybeShowChatPush(session);});
   function resume() {
+    if (!document.hidden) pushKeyCheckedAt = null;
     syncRealtimeWatches();
     if (document.hidden) {
       stopChatPolling();clearTimeout(realtimeTimer);realtimeTimer=null;realtimeDirty.clear();summaryDirty.clear();
@@ -9183,7 +9258,7 @@ document.addEventListener("click", (e) => {
     const r = origin.getBoundingClientRect(), tr = target.getBoundingClientRect();
     const el = document.createElement('img');
     el.className = 'flower-cart-flight';
-    el.src = photo.currentSrc || photo.src;
+    el.src = photo.getAttribute('src')===photo.dataset.startupBlob ? photo.dataset.photoUrl : (photo.currentSrc || photo.src);
     el.alt = '';
     el.setAttribute('aria-hidden', 'true');
     el.style.left = (r.left+r.width/2-24)+'px';

@@ -7208,7 +7208,9 @@ document.addEventListener("click", (e) => {
       const watch={...entry,ready:false,synced:false,generation:0,pendingTextsPulled:false,stop:()=>{}};
       realtimeWatches.set(id,watch);
       watch.stop=transport.connect({
-        role:entry.role,authorize:()=>api.post('realtime_session',{...entry.access,mode:entry.role},{timeoutMs:10000}),
+        role:entry.role,
+        // Authorization may wait up to 15 seconds for the Sheets lock before it mints a session.
+        authorize:()=>api.post('realtime_session',{...entry.access,mode:entry.role}),
         onEvent:(kind,event)=>{
           if(realtimeWatches.get(id)!==watch)return;
           if(kind==='order'){

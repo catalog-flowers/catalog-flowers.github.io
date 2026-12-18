@@ -6987,6 +6987,8 @@ document.addEventListener("click", (e) => {
   const historyRequests = new Map();
   const ATTACHMENT_FILE_MAX = 1048576; // hard per-file limit, not a chat send gate
   const historyCacheKey = orderId => 'flowerOnlineChatHistoryV1:'+api.seasonId+':'+orderId;
+  const readMessagesKey = orderId => 'flowerChatReadV1:'+api.seasonId+':'+orderId;
+  const READ_MESSAGE_LIMIT=32;
   let summaryRequest = null, session = null, shareId = '', listSignature = '', detailSignature = '';
   let summaryFallbackFailures=0,summaryFallbackAfter=0;
   let chatPollTimer = null;
@@ -7001,18 +7003,41 @@ document.addEventListener("click", (e) => {
   function chatFacts(order){
     let state=realtimeChats.get(order.orderId);
     if(!state||state.token!==order.chatToken||state.birth!==order.createdAt){
-      state={token:order.chatToken,birth:order.createdAt,readAt:0,rows:new Map()};
+      let ids=[];
+      try {
+        const saved=JSON.parse(localStorage.getItem(readMessagesKey(order.orderId))||'null');
+        if(saved?.token===order.chatToken&&saved.birth===order.createdAt&&Array.isArray(saved.ids))
+          ids=saved.ids.filter(id=>typeof id==='string'&&id).slice(-READ_MESSAGE_LIMIT);
+      } catch {}
+      state={token:order.chatToken,birth:order.createdAt,readAt:0,readIds:new Set(ids),rows:new Map()};
       realtimeChats.set(order.orderId,state);
     }
     return state;
   }
+  function rememberDisplayedMessages(current,rows){
+    const order=getOrder(current.access.orderId);
+    if(!order||order.chatToken!==current.access.chatToken||order.syncState==='unavailable')return;
+    const state=chatFacts(order);
+    const newIds=rows.filter(row=>row.sender!=='client'&&!row.provisional&&
+      !isTechnicalCompanion(row)&&!state.readIds.has(row.messageId)).map(row=>row.messageId);
+    if(!newIds.length)return;
+    // Sheets can archive a message after it was shown and give it a later timestamp.
+    const ids=[...state.readIds,...newIds].slice(-READ_MESSAGE_LIMIT);
+    state.readIds=new Set(ids);
+    try {
+      localStorage.setItem(readMessagesKey(order.orderId),JSON.stringify({token:state.token,birth:state.birth,ids}));
+    } catch {}
+    paintChatSummary();
+  }
   function summaryView(order){
-    const state=realtimeChats.get(order.orderId);
-    if(!state||state.token!==order.chatToken||state.birth!==order.createdAt||order.syncState==='unavailable')return order;
+    if(order.syncState==='unavailable')return order;
+    const state=chatFacts(order);
+    if(!state.readAt&&!state.readIds.size&&!state.rows.size)return order;
     const baseAt=time(order.lastAt),events=new Set(),rows=[...state.rows.values()];
     const baseIncomingAt=time(order.lastIncomingAt??order.lastAt);
     const lastIncoming=state.rows.get(order.lastIncomingMessageId);
-    const baseRead=baseIncomingAt<=state.readAt||lastIncoming?.locallyRead||lastIncoming?.readByClient;
+    const baseRead=state.readIds.has(order.lastIncomingMessageId)||
+      (state.readAt>0&&baseIncomingAt<=state.readAt)||lastIncoming?.locallyRead||lastIncoming?.readByClient;
     let lastAt=order.lastAt,lastMessage=order.lastMessage;
     const baseTechnical=!baseRead&&order.unreadTechnical===true;
     let unreadTechnical=baseTechnical;
@@ -7022,7 +7047,7 @@ document.addEventListener("click", (e) => {
       if(isTechnicalCompanion(row))continue;
       const at=time(row.createdAt);
       if(at>=time(lastAt)){lastAt=row.createdAt;lastMessage=messagePreview(row);}
-      if(row.sender!=='client'&&!row.readByClient&&!row.locallyRead&&at>state.readAt&&
+      if(row.sender!=='client'&&!row.readByClient&&!row.locallyRead&&!state.readIds.has(row.messageId)&&at>state.readAt&&
         (baseRead||time(row.sourceAt||row.createdAt)>baseAt)){
         if(row.sender==='system')unreadTechnical=true;
         else events.add(row.eventId||row.messageId);
@@ -7280,7 +7305,10 @@ document.addEventListener("click", (e) => {
     cachedChats.delete(access.orderId);
     realtimeChats.delete(access.orderId);
     forgetAttachmentCache(access);
-    try { localStorage.removeItem(historyCacheKey(access.orderId)); } catch {}
+    try {
+      localStorage.removeItem(historyCacheKey(access.orderId));
+      localStorage.removeItem(readMessagesKey(access.orderId));
+    } catch {}
   }
   function readCachedChat(access) {
     try {
@@ -8341,6 +8369,7 @@ document.addEventListener("click", (e) => {
       if(current.initialWaiting)rows=rows.filter(message=>!(message.sender==='seller'&&message.messageId.startsWith('start_')));
     }
     const waiting=preview||current.initialWaiting===true;
+    if(!waiting&&session===current&&current.active&&!current.warning&&!document.hidden)rememberDisplayedMessages(current,rows);
     {
       for(const pending of readPendingChats(current.access.orderId)){
         if(pending.invalid)continue;

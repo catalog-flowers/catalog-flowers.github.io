@@ -6939,6 +6939,20 @@ document.addEventListener("click", (e) => {
     };
     // SSE has no replay cursor. Recover the recent scoped texts on reopening,
     // including texts that have already been archived.
+    stop.readScopedOrder=async orderId=>{
+      if(stopped||role!=='chat'||!ready||!session||connectionHidden()||connectionOffline()||session.until<=Date.now())return null;
+      const current=session,controller=new AbortController();
+      const timeout=setTimeout(()=>controller.abort(),2500);
+      try{
+        const fields='id,order_id,season_id,status,total_minor,prepayment_minor,debt_minor,item_count,variety_count,issued,chat_active,deleted,confirmed_at,snapshot';
+        const response=await fetch(origin+'/api/collections/flower_orders/records/'+encodeURIComponent(current.id)+'?fields='+fields,
+          {credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',
+           headers:{Authorization:current.token},signal:controller.signal});
+        if(!response.ok||stopped||session!==current||!ready||connectionHidden())return null;
+        const record=await response.json(),event={action:'update',record};
+        return record?.id===current.id&&record.chat_active===true&&readOrderFacts(event,orderId)?event:null;
+      }catch{return null;}finally{clearTimeout(timeout);}
+    };
     stop.recentTexts=async orderId=>{
       if(stopped||role!=='chat'||!ready||!session||session.until<=Date.now()||
          !/^(?:#27\d{3,9}|F-\d{4}-\d{6,9})$/.test(orderId))return [];
@@ -7275,6 +7289,7 @@ document.addEventListener("click", (e) => {
             if(!ready)session.pendingRealtimeWatch=null;
             if(ready)pullPendingRealtimeText(session);
             scheduleChatPolling(session);
+            syncPaidStatusProbe();
           }
         },
       });
@@ -7422,6 +7437,49 @@ document.addEventListener("click", (e) => {
     current.lastActivityAt=Date.now();
     if(chatPollTimer===null)scheduleChatPolling(current);
   }
+  let paidStatusProbeTimer=null,paidStatusProbeInFlight=null;
+  function stopPaidStatusProbe(){
+    if(paidStatusProbeTimer!==null)clearTimeout(paidStatusProbeTimer);
+    paidStatusProbeTimer=null;
+  }
+  function paidStatusProbeWatch(current){
+    if(session!==current||!current?.active||!current.historyVerified||current.warning||document.hidden||navigator.onLine===false)return null;
+    const owner=getOrder(current.access.orderId);
+    if(!owner||owner.chatToken!==current.access.chatToken||owner.syncState!=='confirmed'||paymentView(owner).status!=='paid')return null;
+    const watch=healthyChatWatch(current.access);
+    return typeof watch?.stop?.readScopedOrder==='function'?watch:null;
+  }
+  function syncPaidStatusProbe(){
+    const current=session,watch=paidStatusProbeWatch(current);
+    if(!watch){stopPaidStatusProbe();return;}
+    if(paidStatusProbeTimer!==null||paidStatusProbeInFlight)return;
+    // A missed SSE cancels no payment on its own. Only the currently open paid
+    // chat checks its one authorized PocketBase record; never poll Apps Script.
+    paidStatusProbeTimer=setTimeout(async()=>{
+      paidStatusProbeTimer=null;
+      if(paidStatusProbeWatch(current)!==watch)return syncPaidStatusProbe();
+      paidStatusProbeInFlight=current;
+      try{
+        const id=current.access.orderId,transport=window.FlowerPocketBase;
+        const event=await watch.stop.readScopedOrder(id);
+        if(paidStatusProbeWatch(current)!==watch)return;
+        const owner=getOrder(id),facts=transport.readOrderFacts(event,id);
+        if(!facts||event.record.snapshot?.createdAt!==owner.createdAt||
+           !['unpaid','debt'].includes(facts.status)||facts.at<=(watch.lastPaidProbeChange||0)||
+           facts.at<=(realtimePayments.get(id)?.at||0))return;
+        watch.lastPaidProbeChange=facts.at;
+        applyRealtimePayment(id,current.access,event);
+        const bundle=transport.readPaymentBundle(event,id);
+        const recovered=bundle&&applyRealtimeMessage(id,bundle);
+        // An actual mismatch without a trusted notice needs one ordinary
+        // reconciliation, not a periodic history query.
+        if(!recovered||paymentView(getOrder(id)).status!==facts.status)realtimeSignal(id);
+      }finally{
+        paidStatusProbeInFlight=null;
+        syncPaidStatusProbe();
+      }
+    },8000);
+  }
   function updateChatHeader(order) {
     if (!order) return;
     $('orderChatTitle').textContent='Чат по заказу '+order.orderId;
@@ -7434,6 +7492,7 @@ document.addEventListener("click", (e) => {
       ? 'ДОПЛАТА '+money(debt) : api.statusText(payment);
     status.dataset.status=payment.syncState!=='unavailable'&&payment.statusLabel?payment.status:'unknown';
     status.hidden=!status.textContent;
+    syncPaidStatusProbe();
   }
   function orderSignature(order) {
     return JSON.stringify(order && [order.orderId,order.name,order.orderLabel,order.pickup,order.phone,order.items,
@@ -7798,6 +7857,7 @@ document.addEventListener("click", (e) => {
   function closeChat(toList=true) {
     closeChatPushPrompt();
     stopChatPolling();
+    stopPaidStatusProbe();
     const receiptPending=session?.receiptPending;
     const skipRefresh=window.flowerChatSummariesFresh_?.()===true;
     releaseAttachmentViews(session);
@@ -8847,7 +8907,7 @@ document.addEventListener("click", (e) => {
     if (!document.hidden) pushKeyCheckedAt = null;
     syncRealtimeWatches();
     if (document.hidden) {
-      stopChatPolling();clearTimeout(realtimeTimer);realtimeTimer=null;realtimeDirty.clear();summaryDirty.clear();
+      stopChatPolling();stopPaidStatusProbe();clearTimeout(realtimeTimer);realtimeTimer=null;realtimeDirty.clear();summaryDirty.clear();
       // iOS may suspend SSE in the background without delivering onState(false).
       for(const watch of realtimeWatches.values()){watch.synced=false;watch.summaryKnown=false;watch.pendingTextsPulled=false;}
       return;
@@ -8867,6 +8927,7 @@ document.addEventListener("click", (e) => {
       else void loadChat(current);
       queueChatDrain(current,0);
     }
+    syncPaidStatusProbe();
     const others=new Set(savedOrders.filter(order=>order.orderId!==current?.access.orderId).map(order=>order.orderId));
     if(others.size)void refreshSummaries(others);
     for(const waiting of chatOutbox.values())queueChatDrain(waiting,0);

@@ -1184,7 +1184,7 @@ const CATALOG_RESUME_REFRESH_AFTER = 0;
 // for the same clientRequestId again: the retry returns the stored receipt and
 // can never create a second order or add-on.
 const ORDER_SUBMIT_REQUEST_TIMEOUT = 12 * 1000;
-const ADDON_SUBMIT_REQUEST_TIMEOUT = 12 * 1000;
+const ADDON_SUBMIT_REQUEST_TIMEOUT = 30 * 1000;
 const ORDER_RECOVERY_REQUEST_TIMEOUT = 30 * 1000;
 
 let catalogReady = false;
@@ -7250,7 +7250,19 @@ document.addEventListener("click", (e) => {
           }
           if(kind==='message'){
             const payment=transport.readPaymentOrderEvent?.(event,id);
-            if(payment)applyRealtimePayment(id,entry.access,payment);
+            if(payment){
+              applyRealtimePayment(id,entry.access,payment);
+              const owner=getOrder(id),facts=transport.readOrderFacts(payment,id);
+              // A valid payment may arrive before the full snapshot of an add-on.
+              // Do not infer the order from the notice: reconcile it once on this event.
+              if(owner?.syncState==='confirmed'&&owner.chatToken===entry.access.chatToken&&
+                 facts&&payment.record.snapshot?.createdAt===owner.createdAt&&
+                 facts.at>Date.parse(owner.revision)&&facts.at>(watch.paymentRefreshAt||0)&&
+                 (facts.total!==owner.total||facts.items!==owner.totalItems||facts.varieties!==owner.items?.length)){
+                watch.paymentRefreshAt=facts.at;
+                realtimeSignal(id);
+              }
+            }
           }
           if(kind==='message'&&applyRealtimeMessage(id,event))return;
           realtimeSignal(id);

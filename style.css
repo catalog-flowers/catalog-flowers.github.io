@@ -5967,6 +5967,12 @@ body:has(#loadingScreen.is-finishing) .logo-flower {
   }
 }
 
+@media (min-width: 900px) {
+  .catalog {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 .product {
   position: relative;
   display: flex;
@@ -8140,12 +8146,6 @@ body:has(#loadingScreen.is-finishing) .logo-flower {
 
 /* Rose Enamel — только окно сорта. Каталог использует красный Crystal Frame 4px. */
 
-.popup[data-available="false"] .popup-box {
-  background-image: linear-gradient(#f7d8d3, #f7d8d3);
-  background-size: 24px 24px;
-  background-position: top left;
-  background-repeat: no-repeat;
-}
 
 .popup[data-available="false"] .popup-box {
   box-shadow: var(--flower-window-depth);
@@ -8157,7 +8157,6 @@ body:has(#loadingScreen.is-finishing) .logo-flower {
   inset: 0;
   border-radius: inherit;
   box-shadow: inset 0 0 0 2px var(--flower-card-line);
-  clip-path: polygon(24px 0, 100% 0, 100% 100%, 0 100%, 0 24px, 24px 24px);
   pointer-events: none;
   z-index: 1;
 }
@@ -12595,3 +12594,47 @@ html.flower-catalog-preparing .qwen-blob {animation-play-state:paused;}
 @media (prefers-reduced-motion:reduce) {
   :is(#cartModal, #checkoutModal, #savedOrdersModal).flower-overlay-closing {transition:none;}
 }
+
+/* Isolated native top-layer dialog, no changes to catalogue or chat layout. */
+#flowerChatPushPrompt:not([open]) { display:none !important; }
+#flowerChatPushPrompt {
+  position:fixed; inset:0; margin:auto; box-sizing:border-box;
+  width:min(340px, calc(100% - 28px)); max-width:calc(100% - 28px);
+  max-height:calc(100% - 32px); max-height:calc(100dvh - 32px);
+  overflow:auto; overscroll-behavior:contain;
+  padding:22px 13px 15px; border:1px solid #a6b58c; border-radius:36px;
+  background:
+    radial-gradient(ellipse at 2% 2%, rgba(255,255,255,.98), transparent 40%),
+    radial-gradient(ellipse at 100% 100%, rgba(231,208,239,.76), transparent 38%),
+    radial-gradient(ellipse at 82% 69%, rgba(251,228,185,.46), transparent 55%),
+    linear-gradient(155deg,#e1e8cb 0%,#f8f6e8 44%,#e0e6cd 100%);
+  box-shadow:0 12px 30px rgba(49,58,32,.30), inset 0 0 0 4px rgba(255,255,255,.46),
+    inset 0 2px 6px rgba(255,255,255,.95), inset 0 -4px 8px rgba(144,157,113,.38);
+  color:#303c25; text-align:center; font-family:inherit;
+}
+#flowerChatPushPrompt::backdrop { background:rgba(38,45,29,.46); }
+#flowerChatPushPrompt .fpw-icon {
+  display:grid; place-items:center; width:56px; height:56px; margin:0 auto 12px;
+  border:1px solid #a6b58c; border-radius:18px;
+  color:#53683c; background:linear-gradient(145deg,#fffef0,#dce6c6 55%,#e9eedb);
+  box-shadow:inset 0 0 0 2px rgba(255,255,255,.65),inset 0 -3px 4px rgba(110,133,81,.18),0 3px 5px #495b3330;
+}
+#flowerChatPushPrompt .fpw-icon svg { width:32px; height:32px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; }
+#flowerChatPushPrompt h2 { margin:0 0 6px; color:#303c25; font-size:clamp(17px,5vw,20px); font-weight:800; line-height:1.22; overflow-wrap:anywhere; }
+#flowerChatPushPrompt .fpw-description { margin:0 0 18px; font-size:14px; color:#536149; line-height:1.4; }
+#flowerChatPushPrompt button { box-sizing:border-box; font:inherit; cursor:pointer; touch-action:manipulation; }
+#flowerChatPushEnable {
+  display:block; width:100%; min-height:50px; padding:10px 12px; border-radius:24px;
+  border:1px solid #c9c5a5; color:#303c25; font-weight:800 !important; font-size:18px !important;
+  background:linear-gradient(180deg,#fffdf5 0%,#e8e4d7 34%,#f9edda 75%,#f6f7e9 100%);
+  box-shadow:0 4px 8px rgba(65,67,44,.20),inset 0 0 0 3px rgba(255,255,255,.7),inset 0 -3px 5px #edd6aa9c;
+}
+#flowerChatPushEnable:disabled { opacity:.65; cursor:default; }
+#flowerChatPushEnable:not(:disabled):active { transform:translateY(1px); box-shadow:inset 0 1px 5px rgba(65,67,44,.22); }
+#flowerChatPushLater { display:block; margin:5px auto 0; min-height:44px; width:100%; border:0; background:transparent; color:#5f714a; font-weight:650 !important; font-size:17px !important; }
+#flowerChatPushPrompt button:focus-visible { outline:2px solid #65794b; outline-offset:3px; }
+/* Botanical Push Focus 1.0: initial focus on the heading, not a button. */
+#flowerChatPushTitle:focus { outline:none; }
+#flowerChatPushNotice { margin:10px 5px 0; color:#855126; font-size:14px; line-height:1.35; }
+#flowerChatPushNotice[hidden] { display:none !important; }
+@media (max-width:340px) { #flowerChatPushPrompt { padding:18px 10px 10px; border-radius:28px; } #flowerChatPushPrompt .fpw-description { margin-bottom:12px; } }

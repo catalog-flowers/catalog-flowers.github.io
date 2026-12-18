@@ -12276,7 +12276,6 @@ html.qwen-exact.botanical-messenger-open .qwen-atmo,html.qwen-exact.botanical-me
   inset: 0;
   padding: 4px;
   border-radius: inherit;
-  background: linear-gradient(155deg,#d2ddc0 0%,#b5c3a3 32%,#a4b494 72%,#b7c5a5 100%);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
@@ -12359,6 +12358,15 @@ html.qwen-exact.botanical-messenger-open .qwen-atmo,html.qwen-exact.botanical-me
 @media(prefers-reduced-motion:reduce){#qwen-floating-petals{display:none!important;}}
 
 
+/* Shared popup and tile hues. Unavailable overrides selected if both are set. */
+.catalog .product::before,
+#popup .popup-box::before {
+  background:linear-gradient(155deg,#d2ddc0 0%,#b5c3a3 32%,#a4b494 72%,#b7c5a5 100%);
+}
+.catalog .product.in-cart::before,
+#popup.flower-popup-in-cart .popup-box::before {
+  background:linear-gradient(155deg,#f3e5b9 0%,#e0ca8d 32%,#d1b16b 72%,#e1cb94 100%);
+}
 /* Crystal Depth: only lighting and shadows; all geometry stays as in Step 4. */
 .catalog .product, .catalog .product:hover,
 .catalog .product.in-cart, .catalog .product.in-cart:hover {
@@ -12367,13 +12375,15 @@ html.qwen-exact.botanical-messenger-open .qwen-atmo,html.qwen-exact.botanical-me
     0 2px 3px #3e503b26,
     0 8px 14px -8px #3d4c3655;
 }
-.catalog .product::before {
+.catalog .product::before,
+#popup .popup-box::before {
   box-shadow: inset 0 1px 1px #ffffffed,
     inset 1px 0 1px #ffffff9e,
     inset 0 -2px 2px #53694b55,
     inset -1px 0 1px #53694b28;
 }
-.catalog .product.in-cart::before {
+.catalog .product.in-cart::before,
+#popup.flower-popup-in-cart .popup-box::before {
   box-shadow: inset 0 1px 1px #fff9e4ed,
     inset 1px 0 1px #fff9e4a6,
     inset 0 -2px 2px #98743a55,
@@ -12441,7 +12451,8 @@ html.qwen-exact.botanical-messenger-open .qwen-atmo,html.qwen-exact.botanical-me
 /* Crystal Frame 1.2 — unavailable: the same continuous 4px optical rim in rose.
    No old clipped border, corner patch or second outline. */
 .catalog .product[data-available="false"]::before,
-#popup[data-available="false"] .popup-box::before {
+#popup[data-available="false"] .popup-box::before,
+#popup.flower-popup-in-cart[data-available="false"] .popup-box::before {
   background:linear-gradient(155deg,#ebc5be 0%,#d7a29a 32%,#c98277 72%,#daa49b 100%);
   box-shadow:inset 0 1px 1px #fff3efed,
     inset 1px 0 1px #fff3ef9e,
@@ -12509,24 +12520,33 @@ html.flower-catalog-preparing .qwen-blob {animation-play-state:paused;}
   aspect-ratio:1 / 1; object-fit:cover;
   align-self:center;
 }
-#popup .popup-title > .flower-product-number {
-  top:4px; left:4px; border-top-left-radius:14px;
+/* One Crystal Frame for the popup in all stock/cart states.
+   Keep the outer floating shadow, without the older pale inner outline underneath. */
+#popup .popup-box {
+  box-shadow:0 5px 12px #29372535,0 28px 60px -15px #25341e65;
 }
-/* The unavailable popup uses the same Crystal Frame and overlap as its tile. */
-#popup[data-available="false"] .popup-box::before {
+#popup .popup-box::before {
+  content:"";
+  position:absolute;
+  inset:0;
+  border-radius:inherit;
   padding:4px;
   -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
   -webkit-mask-composite:xor;
   mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
   mask-composite:exclude;
+  pointer-events:none;
   z-index:4;
 }
-#popup[data-available="false"] .popup-title > .flower-product-number {
+#popup .popup-title > .flower-product-number {
   top:3px; left:3px; border-top-left-radius:12px; z-index:3;
 }
 @supports not ((mask-composite: exclude) or (-webkit-mask-composite: xor)) {
-  #popup[data-available="false"] .popup-box::before {
-    padding:0; background:none; border:4px solid #c98277;
+  #popup .popup-box::before,
+  #popup.flower-popup-in-cart .popup-box::before,
+  #popup[data-available="false"] .popup-box::before,
+  #popup.flower-popup-in-cart[data-available="false"] .popup-box::before {
+    padding:0; background:none; border:4px solid var(--flower-card-line);
   }
 }
 /* Botanical Popup Smooth 1.0 — restore the approved foreground petals.

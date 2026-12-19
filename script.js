@@ -990,7 +990,11 @@ function flowerPhotoFallback(img, original, placeholder) {
     const index = orders.findIndex(order => order.orderId === confirmed.orderId);
     const old = index>=0?orders[index]:null;
     if (old && old.chatToken !== chatToken) throw failure('Заказ принадлежит другому ключу.');
-    const newer = !old || Date.parse(confirmed.revision) >= Date.parse(old.revision);
+    if (old && old.createdAt !== confirmed.createdAt) throw failure('Получен ответ для другого заказа.');
+    const revision=Date.parse(confirmed.revision),previousRevision=Date.parse(old?.revision);
+    const samePayment=!old || (confirmed.status===old.status && confirmed.prepayment===old.prepayment &&
+      confirmed.total===old.total && confirmed.debt===old.debt);
+    const newer = !old || revision>previousRevision || (revision===previousRevision && samePayment);
     const next = {...old,...(newer?confirmed:{}),schemaVersion:3,chatToken,
       phone:phone || old?.phone || '',requestIds:Array.from(new Set([...(old?.requestIds || []),...(requestId?[requestId]:[])]))};
     if (newer && summary && summary.orderId === next.orderId) {
@@ -7116,26 +7120,72 @@ document.addEventListener("click", (e) => {
     else paintChatSummary();
   }
   let realtimeTimer=null;
+  // Only a scoped, confirmed PocketBase payment is allowed to outlive a page
+  // reload. Keep its revision independent of the full order composition.
+  const paymentCacheKey='flower:payment-view:v1';
+  function persistedPayments(){
+    try{
+      const data=JSON.parse(localStorage.getItem(paymentCacheKey)||'{}');
+      return data&&typeof data==='object'&&!Array.isArray(data)?data:{};
+    }catch{return {};}
+  }
+  function samePaymentOwner(order,facts){
+    return facts && facts.token===order.chatToken && facts.createdAt===order.createdAt &&
+      Number.isFinite(facts.at) && ['unpaid','debt','paid','issued'].includes(facts.status) &&
+      Number.isFinite(facts.debt) && facts.debt>=0;
+  }
+  function currentPaymentFacts(order){
+    const memory=realtimePayments.get(order.orderId);
+    return samePaymentOwner(order,memory)?memory:undefined;
+  }
+  function restorePaymentFacts(order,cached){
+    const memory=currentPaymentFacts(order),facts=cached[order.orderId];
+    if(samePaymentOwner(order,facts)&&(!memory||facts.at>memory.at))realtimePayments.set(order.orderId,facts);
+  }
+  function persistPaymentFacts(order,facts){
+    try{
+      const previous=persistedPayments();
+      const others=Object.fromEntries(savedOrders.filter(row=>row.orderId!==order.orderId)
+        .map(row=>[row.orderId,previous[row.orderId]])
+        .filter(([id,value])=>value&&typeof id==='string'));
+      const old=previous[order.orderId];
+      localStorage.setItem(paymentCacheKey,JSON.stringify({...others,[order.orderId]:
+        samePaymentOwner(order,old)&&old.at>=facts.at?old:facts}));
+    }catch{}
+  }
   function paymentView(order) {
-    const facts=realtimePayments.get(order.orderId);
+    const facts=currentPaymentFacts(order);
     if(!facts||facts.token!==order.chatToken||facts.createdAt!==order.createdAt||
        order.syncState==='unavailable'||!(facts.at>Date.parse(order.revision))||
        facts.total!==order.total||facts.items!==order.totalItems||facts.varieties!==order.items?.length)return order;
     // Display only; a scoped payment event cannot replace the actual order.
     return {...order,status:facts.status,statusLabel:facts.label,syncState:'confirmed'};
   }
+  const initialPaymentFacts=persistedPayments();
+  savedOrders.forEach(order=>restorePaymentFacts(order,initialPaymentFacts));
   window.flowerPaymentView_=paymentView;
+  window.addEventListener('storage',event=>{
+    if(event.key!==paymentCacheKey)return;
+    const cached=persistedPayments();
+    savedOrders.forEach(order=>restorePaymentFacts(order,cached));
+    if(session?.active){const order=getOrder(session.access.orderId);if(order)updateChatHeader(order);}
+    if(visible($('savedOrdersModal')))renderSavedOrdersList();
+  });
   function applyRealtimePayment(id,access,event) {
     const owner=getOrder(id);
     if(!owner||owner.chatToken!==access.chatToken||owner.syncState==='unavailable')return;
-    const facts=window.FlowerPocketBase?.readOrderFacts?.(event,id);
-    if(!facts||!(facts.at>Date.parse(owner.revision))||facts.at<=(realtimePayments.get(id)?.at||0)||
-       facts.total!==owner.total||facts.items!==owner.totalItems||facts.varieties!==owner.items?.length||
-       (event.record.snapshot?.createdAt&&event.record.snapshot.createdAt!==owner.createdAt))return;
+    const parsed=window.FlowerPocketBase?.readOrderFacts?.(event,id);
+    const snapshot=event?.record?.snapshot;
+    if(!parsed||snapshot?.createdAt!==owner.createdAt)return;
+    const captured=Date.parse(snapshot.revision);
+    const facts=Number.isFinite(captured)?{...parsed,at:captured}:parsed;
+    if(!(facts.at>Date.parse(owner.revision))||facts.at<=(currentPaymentFacts(owner)?.at||0)||
+       facts.total!==owner.total||facts.items!==owner.totalItems||facts.varieties!==owner.items?.length)return;
     const previous=paymentView(owner);
     const label=facts.status==='paid'?'ОПЛАЧЕНО':facts.status==='issued'?'ВЫДАНО':
       facts.status==='debt'?'ТРЕБУЕТСЯ ДОПЛАТА '+money(facts.debt):'НЕ ОПЛАЧЕНО';
-    realtimePayments.set(id,{...facts,token:access.chatToken,createdAt:owner.createdAt,label});
+    const confirmed={...facts,token:access.chatToken,createdAt:owner.createdAt,label};
+    realtimePayments.set(id,confirmed);persistPaymentFacts(owner,confirmed);
     if(previous.status===facts.status&&previous.statusLabel===label)return;
     if(session?.access.orderId===id&&session.access.chatToken===access.chatToken)updateChatHeader(owner);
     if(visible($('savedOrdersModal')))renderSavedOrdersList();
@@ -7589,6 +7639,8 @@ document.addEventListener("click", (e) => {
   }
   window.onFlowerOrdersUpdated_=() => {
     updateTools();
+    const cached=persistedPayments();
+    savedOrders.forEach(order=>restorePaymentFacts(order,cached));
     for (const [id,facts] of realtimePayments) {
       const owner=getOrder(id);
       if(!owner||owner.chatToken!==facts.token||owner.createdAt!==facts.createdAt||

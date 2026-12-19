@@ -1741,7 +1741,11 @@ async function sendOrderWithRecovery(orderPayload, onRecovery, retry = false) {
     let result;
     try {
       result = await window.FlowerOrders.post("order_submit", orderPayload, {timeoutMs:initialTimeout,retry});
-      if (result?.success !== false || !temporary(result.code)) return result;
+      // The Sheets transaction may already have committed. Verify by replaying
+      // the same persisted request once; a different ID could duplicate it.
+      const uncertainWrite = result?.success === false &&
+        result.code === "ORDER_WRITE_UNKNOWN" && result.writeState === "unknown";
+      if (result?.success !== false || (!temporary(result.code) && !uncertainWrite)) return result;
     } catch (error) {
       if (!temporary(error?.code)) throw error;
     }
@@ -7017,16 +7021,30 @@ document.addEventListener("click", (e) => {
   function chatFacts(order){
     let state=realtimeChats.get(order.orderId);
     if(!state||state.token!==order.chatToken||state.birth!==order.createdAt){
-      let ids=[];
-      try {
-        const saved=JSON.parse(localStorage.getItem(readMessagesKey(order.orderId))||'null');
-        if(saved?.token===order.chatToken&&saved.birth===order.createdAt&&Array.isArray(saved.ids))
-          ids=saved.ids.filter(id=>typeof id==='string'&&id).slice(-READ_MESSAGE_LIMIT);
-      } catch {}
-      state={token:order.chatToken,birth:order.createdAt,readAt:0,readIds:new Set(ids),rows:new Map()};
+      state={token:order.chatToken,birth:order.createdAt,readAt:0,serverReadAt:0,readIds:new Set(),rows:new Map()};
+      mergeStoredChatRead(order.orderId,state);
       realtimeChats.set(order.orderId,state);
     }
     return state;
+  }
+  function mergeStoredChatRead(id,state){
+    try {
+      const saved=JSON.parse(localStorage.getItem(readMessagesKey(id))||'null');
+      if(saved?.token!==state.token||saved.birth!==state.birth)return;
+      if(Array.isArray(saved.ids)){
+        const ids=saved.ids.filter(id=>typeof id==='string').slice(-READ_MESSAGE_LIMIT);
+        state.readIds=new Set([...ids,...state.readIds].slice(-READ_MESSAGE_LIMIT));
+      }
+      if(Number.isFinite(saved.serverReadAt)&&saved.serverReadAt>=0)state.serverReadAt=Math.max(state.serverReadAt,saved.serverReadAt);
+      state.readAt=Math.max(state.readAt,state.serverReadAt);
+    } catch {}
+  }
+  function persistChatRead(id,state){
+    mergeStoredChatRead(id,state);
+    try {
+      localStorage.setItem(readMessagesKey(id),JSON.stringify({token:state.token,birth:state.birth,
+        ids:[...state.readIds],serverReadAt:state.serverReadAt}));
+    } catch {}
   }
   function rememberDisplayedMessages(current,rows){
     const order=getOrder(current.access.orderId);
@@ -7038,9 +7056,7 @@ document.addEventListener("click", (e) => {
     // Sheets can archive a message after it was shown and give it a later timestamp.
     const ids=[...state.readIds,...newIds].slice(-READ_MESSAGE_LIMIT);
     state.readIds=new Set(ids);
-    try {
-      localStorage.setItem(readMessagesKey(order.orderId),JSON.stringify({token:state.token,birth:state.birth,ids}));
-    } catch {}
+    persistChatRead(order.orderId,state);
     paintChatSummary();
   }
   function summaryView(order){
@@ -7855,17 +7871,34 @@ document.addEventListener("click", (e) => {
     if (message&&retry) node.append(button('flower-order-secondary','Повторить',retry));
   }
   function closeChat(toList=true) {
+    const closing=session;
+    const receiptPending=closing?.receiptPending;
     closeChatPushPrompt();
     stopChatPolling();
     stopPaidStatusProbe();
-    const receiptPending=session?.receiptPending;
-    const skipRefresh=window.flowerChatSummariesFresh_?.()===true;
-    releaseAttachmentViews(session);
     session=null;show(chatModal,false);
-    messagesEl.replaceChildren();input.value='';fileInput.value='';$('orderChatFilePreview').hidden=true;
-    if (receiptPending && visible(sheetModal)) { lockBody();return; }
-    unlockBody();restoreCatalogAfterChat();
-    if (toList) openSavedOrders({skipRefresh});
+    closeAttachmentViewer();
+    input.value='';fileInput.value='';$('orderChatFilePreview').hidden=true;
+    const keepReceipt=receiptPending&&visible(sheetModal);
+    if(keepReceipt)lockBody();
+    else if(toList)openSavedOrders({skipRefresh:true});
+    else unlockBody();
+    // Give the browser a frame to show the previous panel before clearing
+    // potentially long history and resuming catalogue work.
+    let finished=false;
+    const afterPaint=()=>{
+      if(finished)return;
+      finished=true;
+      for(const url of closing?.attachmentUrls?.values()||[])URL.revokeObjectURL(url);
+      closing?.attachmentUrls?.clear();
+      if(session)return; // A newly opened chat owns the shared message panel.
+      messagesEl.replaceChildren();
+      if(keepReceipt)return;
+      restoreCatalogAfterChat();
+      if(toList&&visible($('savedOrdersModal'))&&!window.flowerChatSummariesFresh_?.())void refreshSummaries();
+    };
+    requestAnimationFrame(()=>setTimeout(afterPaint,0));
+    setTimeout(afterPaint,160); // also drain in a hidden or power-saving tab
   }
   function scrollChatToEnd(current) {
     if(session!==current||!visible(chatModal))return;
@@ -8526,7 +8559,9 @@ document.addEventListener("click", (e) => {
       const latest=getOrder(current.access.orderId),through=time(read.clientReadAt);
       if(latest?.chatToken===current.access.chatToken&&through){
         const state=chatFacts(latest);
-        state.readAt=Math.max(state.readAt,through);
+        state.serverReadAt=Math.max(state.serverReadAt,through);
+        state.readAt=Math.max(state.readAt,state.serverReadAt);
+        persistChatRead(latest.orderId,state);
         const newer=[...state.rows.values()].some(row=>row.sender!=='client'&&time(row.createdAt)>through&&!row.readByClient);
         if(!newer&&time(latest.lastIncomingAt??latest.lastAt)<=through){
           try{replaceOnlineSavedOrders(savedOrders.map(order=>order===latest?{...order,unread:0,unreadTechnical:false}:order));}catch{}
@@ -8941,6 +8976,13 @@ document.addEventListener("click", (e) => {
       // Обычный интервал подтвердит состояние. Не запускаем циклический
       // опрос между двумя вкладками в ответ на каждую запись localStorage.
     } else if(event.key===PENDING_ORDER_REQUEST_KEY) {renderSavedOrdersSummary();updateTools();}
+    else if(event.key&&event.key.startsWith('flowerChatReadV1:'+api.seasonId+':')) {
+      const order=savedOrders.find(row=>readMessagesKey(row.orderId)===event.key);
+      if(order&&order.syncState!=='unavailable'){
+        mergeStoredChatRead(order.orderId,chatFacts(order));
+        paintChatSummary();
+      }
+    }
   });
   setInterval(()=>{
     if(document.hidden||Date.now()<summaryFallbackAfter)return;

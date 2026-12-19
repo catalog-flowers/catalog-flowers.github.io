@@ -1195,6 +1195,7 @@ let catalogReady = false;
 let catalogLastSuccessfulRefreshAt = 0;
 let catalogRefreshPromise = null;
 let catalogAvailabilityRefreshPromise = null;
+let catalogFullAppliedEpoch = 0;
 let catalogAvailabilityRefreshInterval = CATALOG_AVAILABILITY_REFRESH_INTERVAL;
 let catalogAvailabilityRefreshTimer = null;
 let catalogFullRefreshInterval = CATALOG_VISIBLE_REFRESH_INTERVAL;
@@ -2349,6 +2350,7 @@ async function refreshCatalogAvailabilityInBackground() {
     return catalogAvailabilityRefreshPromise;
   }
 
+  const fullAtStart = catalogFullAppliedEpoch;
   catalogAvailabilityRefreshPromise = (async () => {
     const url =
       `${CATALOG_API_URL}?availability=1&_=${encodeURIComponent(Date.now())}`;
@@ -2357,6 +2359,9 @@ async function refreshCatalogAvailabilityInBackground() {
       { cache: "no-store" },
       CATALOG_AVAILABILITY_REQUEST_TIMEOUT,
     );
+    // A confirmed full response can arrive while this older stock-only
+    // request is in flight. Its stock must not be overwritten afterward.
+    if (fullAtStart !== catalogFullAppliedEpoch) return null;
     if (window.FlowerPrototype?.isOnline && (catalogPopupPending || isDialogVisible(popup))) return null;
     if (deferCatalogRefreshWhileChatOpen()) return null;
 
@@ -6236,6 +6241,7 @@ async function refreshCatalogInBackground({ minimumAge = 0 } = {}) {
     if (deferCatalogRefreshWhileChatOpen()) return null;
 
     if (isSeasonClosedResponse(data)) {
+      catalogFullAppliedEpoch++;
       catalogLastSuccessfulRefreshAt = Date.now();
       catalogReady = false;
       showCatalogSeasonClosed();
@@ -6252,6 +6258,7 @@ async function refreshCatalogInBackground({ minimumAge = 0 } = {}) {
       preserveViewport: true,
     });
 
+    catalogFullAppliedEpoch++;
     catalogLastSuccessfulRefreshAt = Date.now();
     if (syncResult.availableCount === 0) {
       catalogReady = false;
@@ -6832,10 +6839,10 @@ document.addEventListener("click", (e) => {
     const connectionHidden=()=>typeof document!=='undefined'&&document.hidden;
     const connectionOffline=()=>typeof navigator!=='undefined'&&navigator.onLine===false;
     const visibilityTarget=typeof document==='undefined'?null:document;
-    let stopped=false,source=null,session=null,timer=null,attempt=0,epoch=0,ready=false,readyAt=0,abort=null,quickRecoveryUsed=false;
+    let stopped=false,starting=false,source=null,session=null,timer=null,attempt=0,epoch=0,ready=false,readyAt=0,abort=null,quickRecoveryUsed=false;
     const state=value=>{if(ready!==value){ready=value;readyAt=value?Date.now():0;onState(value);}};
     const clear=()=>{
-      epoch++;
+      epoch++;starting=false;
       clearTimeout(timer);timer=null;
       if(abort)abort.abort();abort=null;
       if(source)source.close();source=null;
@@ -6846,8 +6853,8 @@ document.addEventListener("click", (e) => {
       if(!stopped&&!connectionHidden()&&!connectionOffline())timer=setTimeout(start,healthyDisconnect?250:Math.min(60000,15000*Math.pow(2,Math.min(attempt++,2))));
     };
     async function start(){
-      if(stopped||connectionHidden()||connectionOffline())return;
-      const current=++epoch;
+      if(stopped||starting||connectionHidden()||connectionOffline())return;
+      starting=true;const current=++epoch;
       try{
         if(!session||session.until<=Date.now()+30000){
           const next=await authorize();
@@ -6899,11 +6906,12 @@ document.addEventListener("click", (e) => {
           }catch{if(current===epoch)retry();}
         });
       }catch{if(current===epoch)retry();}
+      finally{if(current===epoch)starting=false;}
     }
     const resumeConnection=()=>{
       if(connectionHidden()||connectionOffline()){
         if(!ready)clear(); // Keep an already authorized healthy stream alive.
-      }else if(!stopped&&!source){clear();void start();}
+      }else if(!stopped&&!source&&!starting){clear();void start();}
     };
     visibilityTarget?.addEventListener?.('visibilitychange',resumeConnection);
     window.addEventListener?.('online',resumeConnection);
@@ -7280,7 +7288,10 @@ document.addEventListener("click", (e) => {
     const current=session;
     if(current&&realtimeDirty.has(current.access.orderId)&&!current.warning){
       if(!current.loading&&!current.busy){
+        // One history response already contains this order's summary.
+        // Signals arriving after this point remain queued for the next turn.
         realtimeDirty.delete(current.access.orderId);
+        summaryDirty.delete(current.access.orderId);
         void loadChat(current);
       }
     }
@@ -8660,7 +8671,14 @@ document.addEventListener("click", (e) => {
     current.pollFailures=0;
     current.canCompose=current.active||!current.receiptPending;
     // Old cached read flags are not a reason to mark the whole chat again.
-    current.unread=Math.max(Number(result.summary.unread)||0,Number(summaryView(getOrder(current.access.orderId)).unread)||0);
+    const reconciled=getOrder(current.access.orderId);
+    const serverReadAt=reconciled?chatFacts(reconciled).serverReadAt:0;
+    const incomingAt=time(result.summary.lastIncomingAt??result.summary.lastAt);
+    // A local preview may have been read while the network was down. Keep
+    // publishing that receipt until Sheets confirms it, but ignore old counts
+    // once the server's own acknowledgement covers the incoming message.
+    const outstanding=incomingAt&&incomingAt<=serverReadAt?0:Number(result.summary.unread)||0;
+    current.unread=Math.max(outstanding,reconciled?Number(summaryView(reconciled).unread)||0:0);
     if(current.active&&!current.initialWaiting&&!document.hidden)rememberRead(getOrder(current.access.orderId));
     renderHistory(current,result.messages);
     saveConfirmedHistory(current.access,result);

@@ -16,6 +16,11 @@ let flowLoad, flowSave = Promise.resolve(), flowActive=0, legacyWait;
 const flowClients=new Set(), flowAttempts=new Set(), flowRejected=new Map();
 const flowCounts={http429:0,repeats:{background:0,recovery:0,thumbnail:0,original:0},deferredRecovery:0};
 
+function startupRetryAt(response,now) {
+  const raw=String(response.headers.get('Retry-After')??'').trim();
+  const date=/^\d+$/.test(raw)?now+Number(raw)*1000:Date.parse(raw);
+  return Number.isFinite(date)?Math.max(now+100,date):now+10000;
+}
 function retryAfterMs(value, now=Date.now()) {
   const raw=String(value??'').trim();
   if (/^\d+$/.test(raw)) return Math.max(100, Math.min(300000,Number(raw)*1000));
@@ -208,6 +213,15 @@ function managedPhoto(value) {
     /^\/api\/files\/[^/]+\/[^/]+\/[^/]+$/.test(url.pathname) && !url.searchParams.has('token');
 }
 
+// Negative cache entries are public-photo metadata, not image bodies.
+// Both the page and Worker consult the same key before any retry.
+function startupPhotoCooldown(hit, now=Date.now()) {
+  const until=hit?.status===429 ? Number(hit.headers.get('X-Flower-Photo-Retry-At')) : 0;
+  if(!Number.isFinite(until) || until<=now) return null;
+  return {response:new Response(null,{status:503}),source:'deferred',
+    stored:Promise.resolve({ok:false,reason:'deferred',deferred:true,retryAt:until})};
+}
+
 function verifiedPhoto(response) {
   return response.type !== 'opaque' && response.status === 200 &&
     response.headers.get('content-type')?.startsWith('image/');
@@ -232,7 +246,8 @@ function photoAllowed(clientId, value) {
 /* Startup pages and this worker share a lock only for the same public photo URL.
    Response delivery is independent from the asynchronous persistent write. */
 async function cachePhoto(request, mayStore, forceRefresh = false, channel='thumbnail', pacedHeaders=false) {
-  if (!self.navigator?.locks?.request || !startupPhotoHandoffs.has(request.url) || !managedPhoto(request.url))
+  if (!self.navigator?.locks?.request || !managedPhoto(request.url) ||
+      (!startupPhotoHandoffs.has(request.url) && (mayStore || (channel!=='thumbnail' && channel!=='original'))))
     return cachePhotoUnlocked(request,mayStore,forceRefresh,channel,pacedHeaders);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(),8000);
@@ -246,13 +261,14 @@ async function cachePhoto(request, mayStore, forceRefresh = false, channel='thum
       }
       const result = await cachePhotoUnlocked(request,mayStore,forceRefresh,channel,pacedHeaders);
       settled = true; resolve(result);
-      await result.stored;
-      startupPhotoHandoffs.delete(request.url);
+      const saved=await result.stored;
+      if(saved.ok || (!saved.deferred && saved.httpStatus!==429)) startupPhotoHandoffs.delete(request.url);
     }).catch(error => {
       clearTimeout(timer);
       if (!settled) {
         // Bounded acquisition: normal photo loading survives a suspended peer.
-        cachePhotoUnlocked(request,mayStore,forceRefresh,channel,pacedHeaders).then(resolve,reject);
+        resolve({response:new Response(null,{status:503}),source:'deferred',
+          stored:Promise.resolve({ok:false,reason:'deferred',deferred:true,retryAt:Date.now()+250})});
       }
     });
   });
@@ -269,9 +285,11 @@ async function cachePhotoUnlocked(request, mayStore, forceRefresh = false, chann
   let cache;
   try {
     cache = await caches.open(CACHE);
-    const hit = forceRefresh ? null : await cache.match(request);
+    const hit = await cache.match(request);
+    const cooldown = startupPhotoCooldown(hit);
+    if (cooldown) return cooldown;
     if (!forceRefresh && recovering.has(url)) return joinRepair();
-    if (hit && (verifiedPhoto(hit) || hit.type === 'opaque')) {
+    if (!forceRefresh && hit && (verifiedPhoto(hit) || hit.type === 'opaque') ) {
       // Keep old opaque entries usable offline. Only a tile error triggers repair.
       const saved = hit.type === 'opaque' ? {ok:false,reason:'unverified'} : {ok:true};
       return {response:hit, source:'hit', stored:Promise.resolve(saved)};
@@ -328,7 +346,12 @@ async function cachePhotoUnlocked(request, mayStore, forceRefresh = false, chann
         }
         const rate = response.status === 429 ? rejectPhotoRate(url,response,Date.now()) : null;
         releaseHeaders?.();
-        if (rate) await flowSave;
+        if (rate) {
+          const until=startupRetryAt(response,Date.now());
+          rate.retryAt=Math.max(rate.retryAt,until);
+          await Promise.all([flowSave,cache.put(request,new Response(null,{status:429,
+            headers:{'X-Flower-Photo-Retry-At':String(until)}})).catch(()=>undefined)]);
+        }
         const stored = verifiedPhoto(response) ? cache.put(request, response.clone()).then(
           () => ({ok:true,at:Date.now()}),
           error => ({ok:false,reason:error?.name==='QuotaExceededError'?'quota':'storage'})
@@ -441,7 +464,8 @@ self.addEventListener('message', event => {
       event.waitUntil((async () => {
         const task=pending.get(url);
         if(task) await task.then(r=>r.stored).catch(()=>undefined);
-        await (await caches.open(CACHE)).delete(url);
+        const cache=await caches.open(CACHE);
+        if(!startupPhotoCooldown(await cache.match(url))) await cache.delete(url);
       })().catch(() => undefined));
     }
   }

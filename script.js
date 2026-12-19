@@ -7329,7 +7329,7 @@ document.addEventListener("click", (e) => {
       watch.stop=transport.connect({
         role:entry.role,
         // Authorization may wait up to 15 seconds for the Sheets lock before it mints a session.
-        authorize:()=>api.post('realtime_session',{...entry.access,mode:entry.role}),
+        authorize:()=>api.post('realtime_session',{...entry.access,mode:entry.role},{timeoutMs:35000}),
         onEvent:(kind,event)=>{
           if(realtimeWatches.get(id)!==watch)return;
           if(kind==='order'){
@@ -8629,7 +8629,7 @@ document.addEventListener("click", (e) => {
         if(!newer&&time(latest.lastIncomingAt??latest.lastAt)<=through){
           try{replaceOnlineSavedOrders(savedOrders.map(order=>order===latest?{...order,unread:0,unreadTechnical:false}:order));}catch{}
         }else current.unread=1;
-      }else if(!through)void refreshSummaries(new Set([current.access.orderId])); // old server compatibility
+      }else if(typeof read.clientReadAt!=='string')void refreshSummaries(new Set([current.access.orderId])); // old server compatibility
     } catch { /* Не помечаем непрочитанное без ответа сервера. */ }
     finally { current.markingRead=false; }
   }

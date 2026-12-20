@@ -4085,7 +4085,9 @@ document.body.appendChild(blocker);
       window.FlowerOrders.proof(order)) || savedOrders.find(order => order.syncState !== "unavailable" &&
         samePhone(order.phone) && window.FlowerOrders.proof(order));
     customerOrderProof = window.FlowerOrders.proof(savedOrder);
-    // Для самостоятельного заказа сохраняем введённые данные.
+    // Подтверждённое имя нельзя заменить новым вводом. Без подтверждения
+    // сервер примет только совпадающее с первым заказом имя.
+    if (customer?.name) name = customer.name;
   }
 
   const payloadItems = pendingPayload ? pendingPayload.items || [] : cart;
@@ -4444,7 +4446,12 @@ document.getElementById("createOrderBtn").onclick = async () => {
       replaceOnlineSavedOrders(confirmed);
       orderSending = false;
 
-      foundClient = {...data,name:nameInput.value.trim(),phone,pickup:getReceivingText()};
+      // Имя профиля подтверждает сервер, а не текущий текст поля.
+      // При поиске только по телефону чужое имя не раскрывается.
+      const verifiedCustomerName = data.customerNameVerified === true &&
+        typeof data.name === "string" ? data.name.trim() : "";
+      foundClient = {...data,name:verifiedCustomerName,phone,pickup:getReceivingText()};
+      if (verifiedCustomerName) nameInput.value = verifiedCustomerName;
       clientOrders = data.orders.map(entry => ({
         ...entry, totalQty:entry.order.itemCount, issued:entry.order.issued,
       }));
@@ -4460,10 +4467,10 @@ document.getElementById("createOrderBtn").onclick = async () => {
 
   <div class="client-info-card">
 
-  <div class="client-row">
+  ${foundClient.name ? `<div class="client-row">
   <span class="client-icon person-icon"></span>
   <span>${escapeHtml(foundClient.name)}</span>
-</div>
+</div>` : ""}
 
 <div class="client-row">
   <span class="client-icon phone-icon"></span>
@@ -4481,7 +4488,7 @@ ${city ? `<div class="client-row">
     class="client-icon order-icon"
   ></span>
 
-   Предыдущих заказов:
+   Найдено заказов:
   ${clientOrders.length}
 
 </div>
@@ -4489,6 +4496,7 @@ ${city ? `<div class="client-row">
 </div>
 
   <div class="client-next-order">
+    ${!foundClient.name ? `<div class="client-next-order-title">Для нового заказа укажите имя из первого заказа или восстановите доступ.</div>` : ""}
     <div class="client-next-order-title">
       ${getAddonEligibleOrders_().length ? "Как оформить корзину?" : "Оформить отдельный заказ"}
     </div>

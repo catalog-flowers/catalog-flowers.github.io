@@ -1971,22 +1971,28 @@ function revealProductPopup() {
   popup.style.display = "flex";
   popupBox.scrollTop = 0;
   catalogPopupPending = false;
-  // Allow the existing mobile viewport/focus observers to settle before revealing.
+  const startEntrance = (framesDeferred = false) => {
+    if (!popup.classList.contains("popup-preparing") ||
+        !isDialogVisible(popup) || popup.classList.contains("popup-closing")) return;
+    if (popupEntranceTimer !== null) clearTimeout(popupEntranceTimer);
+    if (popupEntranceFrame !== null) cancelAnimationFrame(popupEntranceFrame);
+    popupEntranceTimer = popupEntranceFrame = null;
+    window.FlowerUI?.flushPopupPhotoUpgrade?.();
+    // Commit the initial transparent state and final geometry in this frame.
+    void popup.offsetWidth;
+    if (framesDeferred || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      clearPopupEntrance();
+      window.FlowerUI?.finishProductEntrance?.();
+      return;
+    }
+    popup.classList.replace("popup-preparing", "popup-opening");
+    popupEntranceTimer = setTimeout(finishPopupEntrance, 700);
+  };
+  // Prefer two ordinary frames, but never leave a transparent, untouchable
+  // dialog waiting for a deferred WebKit frame.
+  popupEntranceTimer = setTimeout(() => startEntrance(true), 240);
   popupEntranceFrame = requestAnimationFrame(() => {
-    popupEntranceFrame = requestAnimationFrame(() => {
-      popupEntranceFrame = null;
-      if (!isDialogVisible(popup) || popup.classList.contains("popup-closing")) return;
-      window.FlowerUI?.flushPopupPhotoUpgrade?.();
-      // Commit the initial transparent state and final geometry in this frame.
-      void popup.offsetWidth;
-      if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-        clearPopupEntrance();
-        window.FlowerUI?.finishProductEntrance?.();
-        return;
-      }
-      popup.classList.replace("popup-preparing", "popup-opening");
-      popupEntranceTimer = setTimeout(finishPopupEntrance, 700);
-    });
+    popupEntranceFrame = requestAnimationFrame(() => startEntrance());
   });
 }
 

@@ -6858,7 +6858,10 @@ document.addEventListener("click", (e) => {
     const r=value?.record;
     if(!['create','update'].includes(value?.action)||!r||r.season_id!==season||
        r.order_id!==orderId||r.deleted!==false||typeof r.issued!=='boolean')return null;
-    const at=typeof r.confirmed_at==='string'?Date.parse(r.confirmed_at.replace(' ','T')):NaN;
+    const revision=Date.parse(r.snapshot?.revision);
+    const raw=typeof r.confirmed_at==='string'?r.confirmed_at.replace(' ','T'):'';
+    const at=Number.isFinite(revision)?revision:
+      Date.parse(raw&&(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)?raw:raw+'Z'));
     const {total_minor:total,prepayment_minor:prepaid,debt_minor:debt,item_count:items,variety_count:varieties}=r;
     if(!Number.isFinite(at)||![total,prepaid,debt,items,varieties].every(n=>Number.isSafeInteger(n)&&n>=0)||
        debt!==Math.max(0,total-prepaid))return null;
@@ -6888,7 +6891,7 @@ document.addEventListener("click", (e) => {
     return {action:'update',record:{season_id:season,order_id:orderId,deleted:false,status,issued:p.issued,
       total_minor:amounts[0],prepayment_minor:amounts[1],debt_minor:amounts[2],item_count:p.itemCount,
       variety_count:p.varietyCount,confirmed_at:new Date(Math.max(Date.parse(row.createdAt),Date.parse(p.revision))).toISOString(),
-      snapshot:{orderId,seasonId:season,createdAt:p.createdAt}}};
+      snapshot:{orderId,seasonId:season,createdAt:p.createdAt,revision:p.revision}}};
   }
   function readPaymentBundle(value,orderId){
     const record=value?.record,packet=record?.snapshot?.realtimePayment;
@@ -7270,9 +7273,12 @@ document.addEventListener("click", (e) => {
     const facts=currentPaymentFacts(order);
     if(!facts||facts.token!==order.chatToken||facts.createdAt!==order.createdAt||
        order.syncState==='unavailable'||!(facts.at>Date.parse(order.revision))||
-       facts.total!==order.total||facts.items!==order.totalItems||facts.varieties!==order.items?.length)return order;
+       !Number.isFinite(facts.prepayment)||facts.prepayment<0||facts.total!==order.total||
+       facts.debt!==Math.max(0,Math.round((facts.total-facts.prepayment)*100)/100)||
+       facts.items!==order.totalItems||facts.varieties!==order.items?.length)return order;
     // Display only; a scoped payment event cannot replace the actual order.
-    return {...order,status:facts.status,statusLabel:facts.label,syncState:'confirmed'};
+    return {...order,status:facts.status,statusLabel:facts.label,
+      prepayment:facts.prepayment,debt:facts.debt,syncState:'confirmed'};
   }
   const initialPaymentFacts=persistedPayments();
   savedOrders.forEach(order=>restorePaymentFacts(order,initialPaymentFacts));
@@ -7290,18 +7296,30 @@ document.addEventListener("click", (e) => {
     const parsed=window.FlowerPocketBase?.readOrderFacts?.(event,id);
     const snapshot=event?.record?.snapshot;
     if(!parsed||snapshot?.createdAt!==owner.createdAt)return;
-    const captured=Date.parse(snapshot.revision);
-    const facts=Number.isFinite(captured)?{...parsed,at:captured}:parsed;
-    if(!(facts.at>Date.parse(owner.revision))||facts.at<=(currentPaymentFacts(owner)?.at||0)||
-       facts.total!==owner.total||facts.items!==owner.totalItems||facts.varieties!==owner.items?.length)return;
+    const facts=parsed;
+    if(!(facts.at>Date.parse(owner.revision))||facts.at<=(currentPaymentFacts(owner)?.at||0))return false;
+    if(facts.total!==owner.total||facts.items!==owner.totalItems||facts.varieties!==owner.items?.length){
+      // A paid record can overtake the saved composition after an add-on.
+      // Only a complete, validated projection for the same order may replace it.
+      // A payment message alone is never sufficient to replace the composition.
+      if(facts.status!=='paid'||snapshot.orderId!==id||snapshot.seasonId!==api.seasonId||
+         Date.parse(snapshot.revision)!==facts.at||snapshot.issued!==event.record.issued||
+         snapshot.total!==facts.total||snapshot.prepayment!==facts.prepayment||snapshot.debt!==facts.debt||
+         snapshot.itemCount!==facts.items||snapshot.varietyCount!==facts.varieties||snapshot.status!==facts.status)return false;
+      let next;
+      try{next=api.mergeOrder(savedOrders,snapshot,{chatToken:access.chatToken});}catch{return false;}
+      replaceOnlineSavedOrders(next);
+      return true;
+    }
     const previous=paymentView(owner);
     const label=facts.status==='paid'?'ОПЛАЧЕНО':facts.status==='issued'?'ВЫДАНО':
       facts.status==='debt'?'ТРЕБУЕТСЯ ДОПЛАТА '+money(facts.debt):'НЕ ОПЛАЧЕНО';
     const confirmed={...facts,token:access.chatToken,createdAt:owner.createdAt,label};
     realtimePayments.set(id,confirmed);persistPaymentFacts(owner,confirmed);
-    if(previous.status===facts.status&&previous.statusLabel===label)return;
+    if(previous.status===facts.status&&previous.statusLabel===label)return true;
     if(session?.access.orderId===id&&session.access.chatToken===access.chatToken)updateChatHeader(owner);
     if(visible($('savedOrdersModal')))renderSavedOrdersList();
+    return true;
   }
   function applyRealtimeMessage(id,event){
     const current=session,owner=getOrder(id),watch=realtimeWatches.get(id);
@@ -7453,7 +7471,7 @@ document.addEventListener("click", (e) => {
               // Do not infer the order from the notice: reconcile it once on this event.
               if(owner?.syncState==='confirmed'&&owner.chatToken===entry.access.chatToken&&
                  facts&&payment.record.snapshot?.createdAt===owner.createdAt&&
-                 facts.at>Date.parse(owner.revision)&&facts.at>(watch.paymentRefreshAt||0)&&
+                 facts.at>Math.max(Date.parse(owner.revision),currentPaymentFacts(owner)?.at||0)&&facts.at>(watch.paymentRefreshAt||0)&&
                  (facts.total!==owner.total||facts.items!==owner.totalItems||facts.varieties!==owner.items?.length)){
                 watch.paymentRefreshAt=facts.at;
                 realtimeSignal(id);
@@ -7627,7 +7645,8 @@ document.addEventListener("click", (e) => {
   function paidStatusProbeWatch(current){
     if(session!==current||!current?.active||!current.historyVerified||current.warning||document.hidden||navigator.onLine===false)return null;
     const owner=getOrder(current.access.orderId);
-    if(!owner||owner.chatToken!==current.access.chatToken||owner.syncState!=='confirmed'||paymentView(owner).status!=='paid')return null;
+    if(!owner||owner.chatToken!==current.access.chatToken||owner.syncState!=='confirmed'||
+       !['paid','debt'].includes(paymentView(owner).status))return null;
     const watch=healthyChatWatch(current.access);
     return typeof watch?.stop?.readScopedOrder==='function'?watch:null;
   }
@@ -7635,8 +7654,8 @@ document.addEventListener("click", (e) => {
     const current=session,watch=paidStatusProbeWatch(current);
     if(!watch){stopPaidStatusProbe();return;}
     if(paidStatusProbeTimer!==null||paidStatusProbeInFlight)return;
-    // A missed SSE cancels no payment on its own. Only the currently open paid
-    // chat checks its one authorized PocketBase record; never poll Apps Script.
+    // Reuse the active chat's scoped PocketBase check, including a balance due.
+    // The added debt-to-paid case never schedules an Apps Script read.
     paidStatusProbeTimer=setTimeout(async()=>{
       paidStatusProbeTimer=null;
       if(paidStatusProbeWatch(current)!==watch)return syncPaidStatusProbe();
@@ -7646,16 +7665,20 @@ document.addEventListener("click", (e) => {
         const event=await watch.stop.readScopedOrder(id);
         if(paidStatusProbeWatch(current)!==watch)return;
         const owner=getOrder(id),facts=transport.readOrderFacts(event,id);
+        const before=paymentView(owner).status;
+        const settlingDebt=before==='debt';
         if(!facts||event.record.snapshot?.createdAt!==owner.createdAt||
-           !['unpaid','debt'].includes(facts.status)||facts.at<=(watch.lastPaidProbeChange||0)||
-           facts.at<=(realtimePayments.get(id)?.at||0))return;
+           !(settlingDebt?facts.status==='paid':['unpaid','debt'].includes(facts.status))||
+           facts.at<=(watch.lastPaidProbeChange||0)||facts.at<=(currentPaymentFacts(owner)?.at||0)||
+           (settlingDebt&&facts.at<=Date.parse(owner.revision)))return;
+        const applied=applyRealtimePayment(id,current.access,event);
+        if(settlingDebt&&!applied)return;
         watch.lastPaidProbeChange=facts.at;
-        applyRealtimePayment(id,current.access,event);
         const bundle=transport.readPaymentBundle(event,id);
         const recovered=bundle&&applyRealtimeMessage(id,bundle);
         // An actual mismatch without a trusted notice needs one ordinary
         // reconciliation, not a periodic history query.
-        if(!recovered||paymentView(getOrder(id)).status!==facts.status)realtimeSignal(id);
+        if(!settlingDebt&&(!recovered||paymentView(getOrder(id)).status!==facts.status))realtimeSignal(id);
       }finally{
         paidStatusProbeInFlight=null;
         syncPaidStatusProbe();

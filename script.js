@@ -7947,6 +7947,7 @@ document.addEventListener("click", (e) => {
     updateTools();
   }).observe(info,{attributes:true,attributeFilter:['open']});
 
+  const CHAT_AUTOMATIC_ATTEMPTS=4;
   const pendingKey=id=>'flowerOnlinePendingChatV1:'+id;
   function readPendingChats(id) {
     try {
@@ -7964,7 +7965,9 @@ document.addEventListener("click", (e) => {
         pending.attachment={mime:file.mime,fileName:file.fileName,base64:file.base64};
       }
       if (!pending.text&&!pending.attachment) return {invalid:true};
-      return {...pending,createdAt:value.createdAt||''};
+      const retryFailures=Number.isSafeInteger(value.retryFailures)&&value.retryFailures>0
+        ?Math.min(value.retryFailures,CHAT_AUTOMATIC_ATTEMPTS):0;
+      return {...pending,createdAt:value.createdAt||'',retryFailures};
       });
     } catch { return [{invalid:true}]; }
   }
@@ -8626,7 +8629,7 @@ document.addEventListener("click", (e) => {
           rows=[...rows,{sender:'client',type:file?'attachment':'text',text:pending.text,
             messageId,createdAt:pending.createdAt||current.pendingAt||new Date().toISOString(),
             attachment:file?{attachmentId:messageId,mime:file.mime,fileName:file.fileName}:null,
-            localFile:file,pendingDelivery:'…'}];
+            localFile:file,pendingDelivery:pending.retryFailures>=CHAT_AUTOMATIC_ATTEMPTS?'Не подтверждено':'…'}];
         }
       }
     }
@@ -8938,15 +8941,21 @@ document.addEventListener("click", (e) => {
     for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
     return {mime:blob.type,fileName:name,base64:btoa(binary)};
   }
+  function showPausedChat(current){
+    if(session!==current)return;
+    showChatError('Нет подтверждения отправки. Сообщение сохранено на этом устройстве.',
+      ()=>{if(session===current)void drainChat(current,true);});
+  }
   function queueChatDrain(current,delay){
-    const id=current.access.orderId,worker=chatOutbox.get(id);
+    const id=current.access.orderId,worker=chatOutbox.get(id),pending=readPendingChat(id);
     if(!current.canCompose||current.receiptPending||current.warning||worker?.busy||worker?.drainTimer||
-       getOrder(id)?.chatToken!==current.access.chatToken||!readPendingChat(id))return;
+       getOrder(id)?.chatToken!==current.access.chatToken||!pending||pending.invalid)return;
+    if(pending.retryFailures>=CHAT_AUTOMATIC_ATTEMPTS){showPausedChat(current);return;}
     chatOutbox.set(id,current);
-    if(document.hidden)return;
+    if(document.hidden||navigator.onLine===false)return;
     current.drainTimer=setTimeout(()=>{current.drainTimer=null;void drainChat(current);},delay);
   }
-  async function drainChat(current){
+  async function drainChat(current,manual=false){
     const id=current.access.orderId,worker=chatOutbox.get(id);
     if(document.hidden||!current.canCompose||current.receiptPending||current.busy||current.warning||
        (worker!==current&&(worker?.busy||worker?.drainTimer)))return;
@@ -8957,6 +8966,9 @@ document.addEventListener("click", (e) => {
     }
     const pending=readPendingChat(id);
     if(!pending||pending.invalid){if(worker===current)chatOutbox.delete(id);return;}
+    if(!manual&&pending.retryFailures>=CHAT_AUTOMATIC_ATTEMPTS){showPausedChat(current);return;}
+    if(navigator.onLine===false){queueChatDrain(current,0);return;}
+    const {retryFailures,...wirePending}=pending;
     // С момента отправки поздний ответ более раннего чтения не может
     // перезаписать историю, подтверждённую отправкой сообщения.
     current.historyEpoch++;
@@ -8982,7 +8994,7 @@ document.addEventListener("click", (e) => {
           // without making the composer or next message wait for Google.
           const owner=getOrder(id);
           if(owner?.chatToken===current.access.chatToken&&owner.syncState!=='unavailable')
-            void api.post('chat_send',{...pending,...current.access,historyResponse:'receipt'}).catch(()=>{});
+            void api.post('chat_send',{...wirePending,...current.access,historyResponse:'receipt'}).catch(()=>{});
           if(current.sendAttempt!==attempt)return;
           removePendingChat(id,pending.clientMessageId);
           current.retryDelay=0;current.pushWelcomeAfterSend=true;
@@ -8995,7 +9007,7 @@ document.addEventListener("click", (e) => {
         }
       }
       const {base,body}=historyPayload(current.access);
-      const result=belongs({...await api.post('chat_send',{...pending,...body}),_historyBase:base},current.access);
+      const result=belongs({...await api.post('chat_send',{...wirePending,...body}),_historyBase:base},current.access);
       if(current.sendAttempt!==attempt)return;
       if (result.message?.orderId!==current.access.orderId||result.message.clientMessageId!==pending.clientMessageId)
         throw new Error('Не получено подтверждение отправки.');
@@ -9037,7 +9049,12 @@ document.addEventListener("click", (e) => {
         }
         return;
       }
-      retryDelay=current.retryDelay=Math.min(30000,Math.max(3000,(current.retryDelay||1500)*2));
+      const rows=readPendingChats(id),index=rows.findIndex(row=>row.clientMessageId===pending.clientMessageId);
+      if(index<0)return;
+      const failures=Math.min(CHAT_AUTOMATIC_ATTEMPTS,Math.max(retryFailures,rows[index].retryFailures||0)+1);
+      rows[index]={...rows[index],retryFailures:failures};
+      try {writePendingChats(id,rows);} catch {permanent=true;showPausedChat(current);return;}
+      retryDelay=Math.min(30000,3000*2**(failures-1));
     } finally {
       if(current.sendAttempt===attempt){
         current.inFlightMessageId=null;current.busy=false;
@@ -9058,7 +9075,7 @@ document.addEventListener("click", (e) => {
     if(!current?.canCompose||current.receiptPending||current.warning)return;
     const text=input.value.trim(),file=current.file;
     if(current.preparingFile&&!text)return;
-    if(!text&&!file){await drainChat(current);return;}
+    if(!text&&!file){await drainChat(current,true);return;}
     if(readPendingChat(current.access.orderId)?.invalid)return;
     try{
       const pending={clientMessageId:api.requestId(),text,createdAt:new Date().toISOString()};

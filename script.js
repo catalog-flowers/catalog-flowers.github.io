@@ -6965,19 +6965,32 @@ document.addEventListener("click", (e) => {
           if(quick)quickRecoveryUsed=true;
           retry(quick);
         };
-        for(const topic of topics)stream.addEventListener(topic,event=>{
+        // A message can arrive after PocketBase accepts the subscription,
+        // but before fetch resolves with 204. Hold that frame in this stream
+        // only, and never apply it until the subscription is confirmed.
+        let subscribing=false,earlyBytes=0;
+        const early=[];
+        const dispatch=(topic,raw)=>{
           if(stopped||current!==epoch||!ready)return;
           try{
-            const value=JSON.parse(event.data),record=value.record;
+            const value=JSON.parse(raw),record=value.record;
             const isOrder=topic.startsWith('flower_orders/');
             if(!['create','update','delete'].includes(value.action)||!record||
                (isOrder?record.season_id:record.payload?.seasonId)!==season)return;
             if(role!=='seller'&&(isOrder?record.id!==session.id:record.order!==session.id))return;
             onEvent(isOrder?'order':'message',value);
           }catch{}
+        };
+        for(const topic of topics)stream.addEventListener(topic,event=>{
+          if(stopped||current!==epoch)return;
+          if(ready){dispatch(topic,event.data);return;}
+          if(!subscribing||typeof event.data!=='string'||early.length>=32||
+             earlyBytes+event.data.length>262144)return;
+          earlyBytes+=event.data.length;early.push([topic,event.data]);
         });
         stream.addEventListener('PB_CONNECT',async event=>{
-          if(stopped||current!==epoch||!event.lastEventId)return;
+          if(stopped||current!==epoch||!event.lastEventId||subscribing)return;
+          subscribing=true;
           try{
             abort=new AbortController();
             const response=await fetch(origin+'/api/realtime',{
@@ -6988,8 +7001,14 @@ document.addEventListener("click", (e) => {
             if(stopped||current!==epoch)return;
             if(response.status!==204){if(response.status===401||response.status===403)session=null;throw Error('subscription unavailable');}
             clearTimeout(timer);abort=null;attempt=0;state(true);
+            subscribing=false;
+            for(const [topic,raw] of early.splice(0))dispatch(topic,raw);
+            earlyBytes=0;
             timer=setTimeout(()=>{if(current===epoch){clear();void start();}},Math.max(1000,session.until-Date.now()));
-          }catch{if(current===epoch)retry();}
+          }catch{
+            subscribing=false;early.length=0;earlyBytes=0;
+            if(current===epoch)retry();
+          }
         });
       }catch{if(current===epoch)retry();}
       finally{if(current===epoch)starting=false;}

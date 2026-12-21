@@ -1455,9 +1455,10 @@ function persistSavedOrders() {
   );
 }
 
-function replaceOnlineSavedOrders(nextOrders) {
-  // Сначала сохраняем ключ доступа и только потом обновляем экран.
-  localStorage.setItem(SAVED_ORDERS_KEY, JSON.stringify(nextOrders));
+function replaceOnlineSavedOrders(nextOrders, { persist = true } = {}) {
+  // Real-time projections carry no new access key. Do not have both tabs
+  // rewrite the shared saved-order cache on the same event.
+  if(persist)localStorage.setItem(SAVED_ORDERS_KEY, JSON.stringify(nextOrders));
   savedOrders = nextOrders;
   renderSavedOrdersSummary();
   if (typeof window.onFlowerOrdersUpdated_ === "function") window.onFlowerOrdersUpdated_();
@@ -6000,11 +6001,8 @@ function openSavedOrderCard(order) {
   });
   document.getElementById("sheetTotalItems").textContent =
     `${Number(order.totalItems) || 0} шт.`;
-  const syncNotice = document.getElementById("sheetSyncState");
   const confirmed = !ONLINE_ORDERS || order.syncState === "confirmed";
-  const unavailable = ONLINE_ORDERS && order.syncState === "unavailable";
-  syncNotice.hidden = !unavailable;
-  syncNotice.textContent = unavailable ? "Заказ недоступен. Обратитесь к продавцу." : "";
+  paintSavedOrderStatus_(order);
 
   fillSheetItems(order.items);
 
@@ -6020,6 +6018,19 @@ function openSavedOrderCard(order) {
     document.getElementById("saveSavedOrderBtn").disabled = true;
     document.getElementById("saveSavedOrderBtn").textContent = "Сохранить в галерею";
   }
+}
+
+function paintSavedOrderStatus_(order) {
+  const notice = document.getElementById("sheetSyncState");
+  const payment = ONLINE_ORDERS && (window.flowerPaymentView_?.(order) || order);
+  const unavailable = payment?.syncState === "unavailable";
+  const label = unavailable ? "Заказ недоступен. Обратитесь к продавцу." :
+    payment?.syncState === "confirmed" ? window.FlowerOrders.statusText(payment) : "";
+  notice.classList.toggle("flower-sheet-notice", unavailable);
+  notice.classList.toggle("order-chat-status", !unavailable);
+  notice.dataset.status = payment?.status || "unknown";
+  notice.textContent = label;
+  notice.hidden = !label;
 }
 
 async function saveRestoredOrderPng() {
@@ -7289,28 +7300,43 @@ document.addEventListener("click", (e) => {
     savedOrders.forEach(order=>restorePaymentFacts(order,cached));
     if(session?.active){const order=getOrder(session.access.orderId);if(order)updateChatHeader(order);}
     if(visible($('savedOrdersModal')))renderSavedOrdersList();
+    if(savedSheetMode&&visible(sheetModal)){const order=getOrder(lastOrderId);if(order)paintSavedOrderStatus_(order);}
   });
-  function applyRealtimePayment(id,access,event) {
+  function applyRealtimeSnapshot(owner,access,snapshot) {
+    if(!owner||owner.chatToken!==access.chatToken||owner.syncState==='unavailable'||
+       snapshot?.orderId!==owner.orderId||snapshot.seasonId!==api.seasonId||
+       snapshot.createdAt!==owner.createdAt)return false;
+    const at=Date.parse(snapshot.revision),floor=Date.parse(owner.revision);
+    const overlay=currentPaymentFacts(owner);
+    if(!(at>floor)||at<(overlay?.at||0))return false;
+    const {total,prepayment,debt,status,issued}=snapshot;
+    const amounts=[total,prepayment,debt].map(n=>Number.isFinite(n)?Math.round(n*100):NaN);
+    if(!amounts.every(n=>Number.isSafeInteger(n)&&n>=0)||amounts[2]!==Math.max(0,amounts[0]-amounts[1])||
+       status!==(issued?'issued':prepayment>0?(debt>0?'debt':'paid'):'unpaid')||
+       (overlay?.at===at&&(overlay.status!==status||overlay.total!==total||
+         overlay.prepayment!==prepayment||overlay.debt!==debt||
+         overlay.items!==snapshot.itemCount||overlay.varieties!==snapshot.varietyCount)))return false;
+    let next;
+    try{next=api.mergeOrder(savedOrders,snapshot,{chatToken:access.chatToken});}catch{return false;}
+    replaceOnlineSavedOrders(next,{persist:false});
+    return true;
+  }
+  function applyRealtimePayment(id,access,event,acceptFull=true) {
     const owner=getOrder(id);
     if(!owner||owner.chatToken!==access.chatToken||owner.syncState==='unavailable')return;
     const parsed=window.FlowerPocketBase?.readOrderFacts?.(event,id);
     const snapshot=event?.record?.snapshot;
     if(!parsed||snapshot?.createdAt!==owner.createdAt)return;
     const facts=parsed;
-    if(!(facts.at>Date.parse(owner.revision))||facts.at<=(currentPaymentFacts(owner)?.at||0))return false;
-    if(facts.total!==owner.total||facts.items!==owner.totalItems||facts.varieties!==owner.items?.length){
-      // A paid record can overtake the saved composition after an add-on.
-      // Only a complete, validated projection for the same order may replace it.
-      // A payment message alone is never sufficient to replace the composition.
-      if(facts.status!=='paid'||snapshot.orderId!==id||snapshot.seasonId!==api.seasonId||
-         Date.parse(snapshot.revision)!==facts.at||snapshot.issued!==event.record.issued||
-         snapshot.total!==facts.total||snapshot.prepayment!==facts.prepayment||snapshot.debt!==facts.debt||
-         snapshot.itemCount!==facts.items||snapshot.varietyCount!==facts.varieties||snapshot.status!==facts.status)return false;
-      let next;
-      try{next=api.mergeOrder(savedOrders,snapshot,{chatToken:access.chatToken});}catch{return false;}
-      replaceOnlineSavedOrders(next);
-      return true;
-    }
+    if(!(facts.at>Date.parse(owner.revision)))return false;
+    // A scoped order record carries a full snapshot, not only payment facts.
+    // Accept validated composition for every status, including a balance due.
+    if(acceptFull&&Array.isArray(snapshot.items)&&snapshot.issued===event.record.issued&&
+       snapshot.total===facts.total&&snapshot.prepayment===facts.prepayment&&snapshot.debt===facts.debt&&
+       snapshot.itemCount===facts.items&&snapshot.varietyCount===facts.varieties&&snapshot.status===facts.status&&
+       applyRealtimeSnapshot(owner,access,snapshot))return true;
+    if(facts.at<=(currentPaymentFacts(owner)?.at||0)||
+       facts.total!==owner.total||facts.items!==owner.totalItems||facts.varieties!==owner.items?.length)return false;
     const previous=paymentView(owner);
     const label=facts.status==='paid'?'ОПЛАЧЕНО':facts.status==='issued'?'ВЫДАНО':
       facts.status==='debt'?'ТРЕБУЕТСЯ ДОПЛАТА '+money(facts.debt):'НЕ ОПЛАЧЕНО';
@@ -7319,6 +7345,7 @@ document.addEventListener("click", (e) => {
     if(previous.status===facts.status&&previous.statusLabel===label)return true;
     if(session?.access.orderId===id&&session.access.chatToken===access.chatToken)updateChatHeader(owner);
     if(visible($('savedOrdersModal')))renderSavedOrdersList();
+    if(savedSheetMode&&lastOrderId===id&&visible(sheetModal))paintSavedOrderStatus_(owner);
     return true;
   }
   function applyRealtimeMessage(id,event){
@@ -7456,13 +7483,24 @@ document.addEventListener("click", (e) => {
         onEvent:(kind,event)=>{
           if(realtimeWatches.get(id)!==watch)return;
           if(kind==='order'){
-            applyRealtimePayment(id,entry.access,event);
+            const unchanged=sameRealtimeOrder(id,event);
+            applyRealtimePayment(id,entry.access,event,!unchanged);
             const bundle=transport.readPaymentBundle?.(event,id);
             if(bundle&&entry.role==='chat')applyRealtimeMessage(id,bundle);
-            if(!sameRealtimeOrder(id,event))summarySignal(id);
+            if(!unchanged)summarySignal(id);
             return;
           }
           if(kind==='message'){
+            // The archive sends a canonical order_card with a manual edit.
+            // Apply this independent projection if the order record was missed.
+            const orderCard=entry.role==='chat'&&event?.record?.kind==='order_card'&&transport.readMessage(event,id);
+            if(orderCard?.sender==='system'&&orderCard.type==='order_card'&&
+               typeof orderCard.eventId==='string'&&orderCard.eventId&&
+               orderCard.messageId.startsWith(orderCard.eventId+'_')&&
+               orderCard.snapshot?.notificationId===orderCard.eventId+'_0'&&
+               Date.parse(orderCard.snapshot?.revision)<=Date.parse(orderCard.createdAt)){
+              applyRealtimeSnapshot(getOrder(id),entry.access,orderCard.snapshot);
+            }
             const payment=transport.readPaymentOrderEvent?.(event,id);
             if(payment){
               applyRealtimePayment(id,entry.access,payment);

@@ -1096,20 +1096,24 @@ function flowerPhotoFallback(img, original, placeholder) {
       throw failure('Не удалось подтвердить состояние заказов.');
     }
     let updated = [...orders];
-    const latest = new Map(requested.map(order=>[order.orderId,order]));
     for (const old of requested) {
       const current = updated.find(order=>order.orderId===old.orderId);
-      // Только те заказы, по которым начался запрос. Новую локальную запись
-      // или более позднее подтверждение нельзя перетереть поздним ответом.
-      if (current !== latest.get(old.orderId) || !proof(old)) continue;
+      if (!current || !proof(old)) continue;
+      // SSE may have replaced the object while this request was in flight.
+      // Only a newer complete response for the same access can supersede it.
+      if (current !== old && (current.syncState==='unavailable' ||
+          current.chatToken!==old.chatToken || current.createdAt!==old.createdAt)) continue;
       const matches = response.summaries.filter(entry=>entry?.order?.orderId===old.orderId);
       const errors = response.summaryFailures.filter(entry=>entry?.orderId===old.orderId);
+      if (current!==old && (matches.length!==1 || errors.length ||
+          matches[0].order.createdAt!==current.createdAt || matches[0].summary?.orderId!==current.orderId ||
+          !(Date.parse(matches[0].order.revision)>Date.parse(current.revision)))) continue;
       if (matches.length===1 && !errors.length) {
         try {
           if (matches[0].summary?.orderId !== old.orderId) throw failure('Несовпадение заказа.');
           updated=mergeOrder(updated,matches[0].order,{chatToken:old.chatToken,summary:matches[0].summary});
           continue;
-        } catch { /* Неполный ответ не подтверждает состояние. */ }
+        } catch { if(current!==old)continue; /* Неполный ответ не подтверждает состояние. */ }
       }
       // Как в томатах: только явное подтверждение Sheets, без противоречивой
       // карточки в том же ответе, удаляет локальное сохранение заказа.
@@ -4292,7 +4296,7 @@ document.body.appendChild(blocker);
           console.warn("Не удалось показать цветочный салют", error);
         }
         
-        if (publicAddon) return; // Уже отправлено продавцу, старый чат не открываем.
+        if (publicAddon) return; // Дозаказ записан, старый чат не открываем.
         const pngToken = ++sheetGenerationToken;
         const savedOrderForPng = savedOrders.find(
           (order) => String(order.orderId) === String(orderId),
@@ -4682,7 +4686,7 @@ function setPhoneAddonReceiptUI_(active) {
   const notice = document.querySelector('.sheet-message');
   notice.querySelector('strong').textContent = active ? 'Дозаказ отправлен 🌷' : 'Заказ сформирован 🌷';
   notice.querySelector('p:not(.sheet-contact)').textContent = active
-    ? 'Добавленные сорта записаны и отправлены продавцу в чат. Для просмотра старой переписки восстановите доступ к заказу.'
+    ? 'Сорта добавлены к вашему заказу. Чтобы посмотреть переписку, восстановите доступ к заказу.'
     : 'Пожалуйста, отправьте карточку заказа продавцу.';
 }
 document.getElementById("saveBtn").onclick = async () => {
@@ -7213,13 +7217,13 @@ document.addEventListener("click", (e) => {
       const at=time(row.createdAt);
       if(at>=time(lastAt)){lastAt=row.createdAt;lastMessage=messagePreview(row);}
       if(row.sender!=='client'&&!row.readByClient&&!row.locallyRead&&!state.readIds.has(row.messageId)&&at>state.readAt&&
-        (baseRead||time(row.sourceAt||row.createdAt)>baseAt)){
+        time(row.sourceAt||row.createdAt)>baseAt){
         if(row.sender==='system')unreadTechnical=true;
-        else events.add(row.eventId||row.messageId);
+        events.add(row.eventId||row.messageId);
       }
     }
     return {...order,lastAt,lastMessage,unreadTechnical,
-      unread:remaining+events.size+Number(unreadTechnical&&!baseTechnical)};
+      unread:remaining+events.size};
   }
   function paintChatSummary(){
     renderSavedOrdersSummary();
@@ -7540,7 +7544,6 @@ document.addEventListener("click", (e) => {
             if(!ready)session.pendingRealtimeWatch=null;
             if(ready)pullPendingRealtimeText(session);
             scheduleChatPolling(session);
-            syncPaidStatusProbe();
           }
         },
       });
@@ -7676,7 +7679,7 @@ document.addEventListener("click", (e) => {
     // Pending activation / failed reconciliation must still recover even if SSE is ready.
     if(current.historyVerified&&healthyChatWatch(current.access)?.synced&&
        !current.receiptPending&&!current.pollFailures&&!realtimeDirty.has(current.access.orderId))return;
-    const delay=Math.min(60000,CHAT_FALLBACK_INTERVAL*2**Math.min(Math.max(0,current.pollFailures-1),2));
+    const delay=CHAT_FALLBACK_INTERVAL;
     chatPollTimer=setTimeout(()=>{
       chatPollTimer=null;
       if(session===current)void loadChat(current);
@@ -7687,54 +7690,6 @@ document.addEventListener("click", (e) => {
     if(!current||current.warning||document.hidden)return;
     current.lastActivityAt=Date.now();
     if(chatPollTimer===null)scheduleChatPolling(current);
-  }
-  let paidStatusProbeTimer=null,paidStatusProbeInFlight=null;
-  function stopPaidStatusProbe(){
-    if(paidStatusProbeTimer!==null)clearTimeout(paidStatusProbeTimer);
-    paidStatusProbeTimer=null;
-  }
-  function paidStatusProbeWatch(current){
-    if(session!==current||!current?.active||!current.historyVerified||current.warning||document.hidden||navigator.onLine===false)return null;
-    const owner=getOrder(current.access.orderId);
-    if(!owner||owner.chatToken!==current.access.chatToken||owner.syncState!=='confirmed'||
-       !['paid','debt'].includes(paymentView(owner).status))return null;
-    const watch=healthyChatWatch(current.access);
-    return typeof watch?.stop?.readScopedOrder==='function'?watch:null;
-  }
-  function syncPaidStatusProbe(){
-    const current=session,watch=paidStatusProbeWatch(current);
-    if(!watch){stopPaidStatusProbe();return;}
-    if(paidStatusProbeTimer!==null||paidStatusProbeInFlight)return;
-    // Reuse the active chat's scoped PocketBase check, including a balance due.
-    // The added debt-to-paid case never schedules an Apps Script read.
-    paidStatusProbeTimer=setTimeout(async()=>{
-      paidStatusProbeTimer=null;
-      if(paidStatusProbeWatch(current)!==watch)return syncPaidStatusProbe();
-      paidStatusProbeInFlight=current;
-      try{
-        const id=current.access.orderId,transport=window.FlowerPocketBase;
-        const event=await watch.stop.readScopedOrder(id);
-        if(paidStatusProbeWatch(current)!==watch)return;
-        const owner=getOrder(id),facts=transport.readOrderFacts(event,id);
-        const before=paymentView(owner).status;
-        const settlingDebt=before==='debt';
-        if(!facts||event.record.snapshot?.createdAt!==owner.createdAt||
-           !(settlingDebt?facts.status==='paid':['unpaid','debt'].includes(facts.status))||
-           facts.at<=(watch.lastPaidProbeChange||0)||facts.at<=(currentPaymentFacts(owner)?.at||0)||
-           (settlingDebt&&facts.at<=Date.parse(owner.revision)))return;
-        const applied=applyRealtimePayment(id,current.access,event);
-        if(settlingDebt&&!applied)return;
-        watch.lastPaidProbeChange=facts.at;
-        const bundle=transport.readPaymentBundle(event,id);
-        const recovered=bundle&&applyRealtimeMessage(id,bundle);
-        // An actual mismatch without a trusted notice needs one ordinary
-        // reconciliation, not a periodic history query.
-        if(!settlingDebt&&(!recovered||paymentView(getOrder(id)).status!==facts.status))realtimeSignal(id);
-      }finally{
-        paidStatusProbeInFlight=null;
-        syncPaidStatusProbe();
-      }
-    },8000);
   }
   function updateChatHeader(order) {
     if (!order) return;
@@ -7748,7 +7703,6 @@ document.addEventListener("click", (e) => {
       ? 'ДОПЛАТА '+money(debt) : api.statusText(payment);
     status.dataset.status=payment.syncState!=='unavailable'&&payment.statusLabel?payment.status:'unknown';
     status.hidden=!status.textContent;
-    syncPaidStatusProbe();
   }
   function orderSignature(order) {
     return JSON.stringify(order && [order.orderId,order.name,order.orderLabel,order.pickup,order.phone,order.items,
@@ -8004,10 +7958,12 @@ document.addEventListener("click", (e) => {
     if ($('flowerDataDialog').open) $('flowerDataDialog').close();
     if (visible($('savedOrdersModal'))) closeSavedOrders();
     $('restoreOrderId').value='';$('restoreOrderPhone').value='+7';
+    $('restoreOrderProof').hidden=true;$('restoreOrderCode').value='';
     $('restoreOrderError').hidden=true;show(restoreModal,true);lockBody();
   }
   function closeRestore(returnToInfo=true) {
     if ($('restoreOrderSubmit').disabled) return;
+    $('restoreOrderCode').value='';
     show(restoreModal,false);
     unlockBody();
     if (returnToInfo) $('flowerDataDialog').showModal();
@@ -8029,13 +7985,20 @@ document.addEventListener("click", (e) => {
       error.textContent='Укажите номер заказа и полный номер телефона.';
       error.hidden=false;return;
     }
-    const existingToken=api.proof(getOrder(orderId))?.chatToken||'';
+    const parts=$('restoreOrderCode').value.trim().split(':');
+    const supplied=parts.length===1 ? parts[0] :
+      parts.length===2 && api.normalizeOrderId(parts[0])===orderId ? parts[1] : '';
+    const existingToken=api.proof(getOrder(orderId))?.chatToken||supplied;
+    if (!api.isToken(existingToken)) {
+      $('restoreOrderProof').hidden=false;
+      error.textContent='Укажите ключ доступа к заказу с прежнего устройства.';error.hidden=false;return;
+    }
     if (!getOrder(orderId) && savedOrders.length>=10) {
       error.textContent='Достигнут предел сохранённых заказов. Обратитесь к продавцу.';error.hidden=false;return;
     }
     submit.disabled=true;
     try {
-      const payload=existingToken?{orderId,phone,chatToken:existingToken}:{orderId,phone};
+      const payload={orderId,phone,chatToken:existingToken};
       const result=belongs(await api.post('chat_recover',payload),{orderId});
       const chatToken=result.chatToken;
       if (!api.isToken(chatToken)||(existingToken&&chatToken!==existingToken)) throw new Error('Не подтверждён доступ к заказу.');
@@ -8095,7 +8058,7 @@ document.addEventListener("click", (e) => {
     const pending=readPendingChat(current.access.orderId);
     const enabled=current.canCompose&&!current.warning&&!current.receiptPending;
     // A verified order receipt can accept a draft while its chat activates.
-    // Send, attachments and outbox still require the existing server acknowledgement.
+    // Local file preparation is part of the draft. Sending still needs confirmation.
     input.disabled=!(enabled||current.firstChatDraft&&!current.warning&&current.receiptPending);
     input.placeholder=current.active?'Введите сообщение…':'Напишите продавцу…';
     send.disabled=!enabled||(current.preparingFile===true&&!input.value.trim())||Boolean(pending?.invalid);
@@ -8105,7 +8068,7 @@ document.addEventListener("click", (e) => {
     const pendingFile=readPendingChats(current.access.orderId).some(row=>row.attachment);
     // One queued file at a time protects the existing localStorage outbox from overflow.
     // Never disable because history/config/aggregate quota has not loaded.
-    fileInput.disabled=!enabled||pendingFile;
+    fileInput.disabled=input.disabled||pendingFile;
     attachButton.disabled=fileInput.disabled;
     attachButton.title=pendingFile?'Дождитесь отправки предыдущего вложения':'Прикрепить файл';
     const quota=$('orderChatQuota');
@@ -8122,7 +8085,6 @@ document.addEventListener("click", (e) => {
     const receiptPending=closing?.receiptPending;
     closeChatPushPrompt();
     stopChatPolling();
-    stopPaidStatusProbe();
     session=null;show(chatModal,false);
     closeAttachmentViewer();
     input.value='';fileInput.value='';$('orderChatFilePreview').hidden=true;
@@ -8983,7 +8945,7 @@ document.addEventListener("click", (e) => {
   fileInput.addEventListener('change',async()=>{
     const current=session,file=fileInput.files?.[0];
     if (!current || !file) return;
-    if (!current.canCompose||current.warning||current.receiptPending||!allowedFiles.has(file.type)||!file.size||
+    if (fileInput.disabled||current.warning||!allowedFiles.has(file.type)||!file.size||
         (file.type==='application/pdf'&&file.size>ATTACHMENT_FILE_MAX)) {
       clearFile(current);configureComposer(current);showChatError('Выберите JPEG, PNG, WebP или PDF. Максимум 1 МБ на файл.');return;
     }
@@ -9067,7 +9029,7 @@ document.addEventListener("click", (e) => {
     if(document.hidden||navigator.onLine===false)return;
     current.drainTimer=setTimeout(()=>{current.drainTimer=null;void drainChat(current);},delay);
   }
-  async function drainChat(current,manual=false){
+  async function drainChat(current,manual=false,renderedId=null){
     const id=current.access.orderId,worker=chatOutbox.get(id);
     if(document.hidden||!current.canCompose||current.receiptPending||current.busy||current.warning||
        (worker!==current&&(worker?.busy||worker?.drainTimer)))return;
@@ -9093,7 +9055,7 @@ document.addEventListener("click", (e) => {
     let retryDelay=0,permanent=false;
     try {
       current.inFlightMessageId=pending.clientMessageId;current.pendingAt=new Date().toISOString();
-      if(session===current)renderHistory(current,current.initialHistory||[]);
+      if(session===current&&renderedId!==pending.clientMessageId)renderHistory(current,current.initialHistory||[]);
       const watch=realtimeWatches.get(id);
       if(!pending.attachment&&current.active&&watch?.role==='chat'&&
          watch.access.chatToken===current.access.chatToken&&watch.stop.sendText){
@@ -9189,6 +9151,7 @@ document.addEventListener("click", (e) => {
     if(current.preparingFile&&!text)return;
     if(!text&&!file){await drainChat(current,true);return;}
     if(readPendingChat(current.access.orderId)?.invalid)return;
+    let renderedId=null;
     try{
       const pending={clientMessageId:api.requestId(),text,createdAt:new Date().toISOString()};
       if(file)pending.attachment=file;
@@ -9198,9 +9161,10 @@ document.addEventListener("click", (e) => {
       if(!current.preparingFile)clearFile(current);
       if(current.receiptPending&&!current.historyVerified&&current.previewRows)renderHistory(current,current.previewRows,true);
       else renderHistory(current,current.initialHistory||[]);
+      renderedId=pending.clientMessageId;
     }catch(error){if(session===current)showChatError(errorText(error));}
     finally{if(session===current)configureComposer(current);}
-    await drainChat(current);
+    await drainChat(current,false,renderedId);
   });
   messagesEl.addEventListener('pointerdown',noteChatActivity,{passive:true});
   composer.addEventListener('pointerdown',noteChatActivity,{passive:true});
@@ -9213,7 +9177,7 @@ document.addEventListener("click", (e) => {
     if (!document.hidden) pushKeyCheckedAt = null;
     syncRealtimeWatches();
     if (document.hidden) {
-      stopChatPolling();stopPaidStatusProbe();clearTimeout(realtimeTimer);realtimeTimer=null;realtimeDirty.clear();summaryDirty.clear();
+      stopChatPolling();clearTimeout(realtimeTimer);realtimeTimer=null;realtimeDirty.clear();summaryDirty.clear();
       // iOS may suspend SSE in the background without delivering onState(false).
       for(const watch of realtimeWatches.values()){watch.synced=false;watch.summaryKnown=false;watch.pendingTextsPulled=false;}
       return;
@@ -9233,7 +9197,6 @@ document.addEventListener("click", (e) => {
       else void loadChat(current);
       queueChatDrain(current,0);
     }
-    syncPaidStatusProbe();
     const others=new Set(savedOrders.filter(order=>order.orderId!==current?.access.orderId).map(order=>order.orderId));
     if(others.size)void refreshSummaries(others);
     for(const waiting of chatOutbox.values())queueChatDrain(waiting,0);

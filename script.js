@@ -7804,7 +7804,7 @@ document.addEventListener("click", (e) => {
     stopChatPolling();
     current.historyEpoch++;
     forgetChatHistory(current.access);
-    current.active=false;current.canCompose=false;current.historyVerified=false;
+    current.active=false;current.canCompose=false;current.historyVerified=false;current.firstChatDraft=false;
     current.hasHistory=false;current.renderedChat=null;
     current.initialWaiting=false;current.initialHistory=null;current.initialRevealToken=null;
     messagesEl.replaceChildren();$('orderChatLoading').hidden=true;
@@ -8094,7 +8094,9 @@ document.addEventListener("click", (e) => {
     if (session!==current) return;
     const pending=readPendingChat(current.access.orderId);
     const enabled=current.canCompose&&!current.warning&&!current.receiptPending;
-    input.disabled=!enabled;
+    // A verified order receipt can accept a draft while its chat activates.
+    // Send, attachments and outbox still require the existing server acknowledgement.
+    input.disabled=!(enabled||current.firstChatDraft&&!current.warning&&current.receiptPending);
     input.placeholder=current.active?'Введите сообщение…':'Напишите продавцу…';
     send.disabled=!enabled||(current.preparingFile===true&&!input.value.trim())||Boolean(pending?.invalid);
     send.textContent='➤';
@@ -8184,7 +8186,9 @@ document.addEventListener("click", (e) => {
     const current={access,receiptPending,addonReceipt,busy:false,loading:false,active:order.chatActive===true,canCompose:!receiptPending,historyVerified:cacheReady||verifiedCache,
       pollFailures:0,historyEpoch:0,lastActivityAt:Date.now(),warning:false,file:null,
       hasHistory:false,usedBytes:null,
-      pushWelcomeNeedsFirstMessage:order.contactChannel==='max'&&!order.chatActive&&!receiptPending};
+      firstChatDraft:explicit&&receiptPending&&!addonReceipt&&order.syncState==='confirmed',
+      pushWelcomeNeedsFirstMessage:(explicit&&receiptPending&&!addonReceipt)||
+        (order.contactChannel==='max'&&!order.chatActive&&!receiptPending)};
     session=current;input.value='';fileInput.value='';messagesEl.replaceChildren();
     $('orderChatFilePreview').hidden=true;$('orderChatMaxWarning').hidden=true;
     updateChatHeader(order);
@@ -8957,6 +8961,7 @@ document.addEventListener("click", (e) => {
         current.pollFailures++;
         current.active=false;
         current.canCompose=false;
+        current.firstChatDraft=false;
         current.historyVerified=false;
         if(!current.hasHistory) {
           messagesEl.replaceChildren();current.renderedChat=null;

@@ -7485,10 +7485,22 @@ document.addEventListener("click", (e) => {
           if(realtimeWatches.get(id)!==watch)return;
           if(kind==='order'){
             const unchanged=sameRealtimeOrder(id,event);
-            applyRealtimePayment(id,entry.access,event,!unchanged);
+            const order=getOrder(id);
+            const previous=order&&paymentView(order);
+            const applied=applyRealtimePayment(id,entry.access,event,!unchanged);
             const bundle=transport.readPaymentBundle?.(event,id);
-            if(bundle&&entry.role==='chat')applyRealtimeMessage(id,bundle);
-            if(!unchanged)summarySignal(id);
+            const delivered=bundle&&entry.role==='chat'&&applyRealtimeMessage(id,bundle);
+            const updated=getOrder(id), next=updated&&paymentView(updated);
+            // An authenticated order frame can carry the status without the
+            // message (e.g. the archive cursor already passed its row).
+            // For an open chat use its existing history+summary reconciliation
+            // instead of a summary-only read. Do not repeat history on duplicate frames.
+            const paymentChanged=applied&&previous&&next&&
+              (previous.status!==next.status||previous.prepayment!==next.prepayment);
+            if(!delivered&&paymentChanged&&session?.access.orderId===id&&
+               session.access.chatToken===entry.access.chatToken&&entry.role==='chat'&&!session.warning)
+              realtimeSignal(id);
+            else if(!unchanged)summarySignal(id);
             return;
           }
           if(kind==='message'){

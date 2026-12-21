@@ -1430,7 +1430,7 @@ function escapeHtml(value) {
     .replace(/'/g, "&#039;");
 }
 
-function loadSavedOrders() {
+function loadSavedOrders({ fromOtherTab = false } = {}) {
   try {
     const value = JSON.parse(localStorage.getItem(SAVED_ORDERS_KEY) || "[]");
     if (!Array.isArray(value)) return [];
@@ -1438,7 +1438,8 @@ function loadSavedOrders() {
     return value
       .filter((order) => order && order.orderId && Array.isArray(order.items) &&
         (!ONLINE_ORDERS || window.FlowerOrders.proof(order)))
-      .map(order => ONLINE_ORDERS ? {...order, pickup:window.FlowerOrders.receivingCity(order.pickup), syncState:"stale"} : order)
+      .map(order => ONLINE_ORDERS ? {...order, pickup:window.FlowerOrders.receivingCity(order.pickup),
+        syncState:fromOtherTab && order.syncState === "confirmed" ? "confirmed" : "stale"} : order)
       .slice(0, SAVED_ORDERS_LIMIT);
   } catch (error) {
     localStorage.removeItem(SAVED_ORDERS_KEY);
@@ -9222,9 +9223,39 @@ document.addEventListener("click", (e) => {
   }
   document.addEventListener('visibilitychange',resume);
   window.addEventListener('online',resume);
+  function savedOrdersFromOtherTab() {
+    return loadSavedOrders({fromOtherTab:true}).map(incoming=>{
+      const cachedState=incoming.syncState;
+      const cached={...incoming,syncState:'stale'};
+      const current=getOrder(incoming.orderId);
+      // The other tab can share a snapshot, but not establish a new order identity
+      // or overturn an access denial verified in this tab.
+      if(!current||current.chatToken!==incoming.chatToken||current.createdAt!==incoming.createdAt)return cached;
+      if(current.syncState==='unavailable')return current;
+      const at=Date.parse(incoming.revision),floor=Date.parse(current.revision);
+      const payment=currentPaymentFacts(current);
+      if(!Number.isFinite(at)||at<floor||at<(payment?.at||0))return current;
+      if(cachedState!=='confirmed')return at===floor?current:cached;
+      const {total,prepayment,debt,status,issued}=incoming;
+      if(debt!==Math.max(0,Math.round((total-prepayment)*100)/100)||
+         status!==(issued?'issued':prepayment>0?(debt>0?'debt':'paid'):'unpaid')||
+         (payment?.at===at&&(payment.status!==status||payment.total!==total||
+           payment.prepayment!==prepayment||payment.debt!==debt||
+           payment.items!==incoming.totalItems||payment.varieties!==incoming.items.length)))return current;
+      try{
+        const [verified]=api.mergeOrder([],{...incoming,itemCount:incoming.totalItems,
+          varietyCount:incoming.items.length},{chatToken:incoming.chatToken});
+        if(at===floor&&orderSignature(verified)!==orderSignature({...current,phone:'',syncState:'confirmed'}))return current;
+        // Keep chat metadata from the existing shared-cache path; take order facts
+        // only from the same complete, validated snapshot.
+        const {phone,requestIds,...snapshot}=verified;
+        return {...incoming,...snapshot};
+      }catch{return current;}
+    });
+  }
   window.addEventListener('storage',event=>{
     if(event.key===SAVED_ORDERS_KEY) {
-      savedOrders=loadSavedOrders();renderSavedOrdersSummary();window.onFlowerOrdersUpdated_();
+      replaceOnlineSavedOrders(savedOrdersFromOtherTab(),{persist:false});
       if(session&&getOrder(session.access.orderId)?.chatToken!==session.access.chatToken)closeChat();
       // Обычный интервал подтвердит состояние. Не запускаем циклический
       // опрос между двумя вкладками в ответ на каждую запись localStorage.

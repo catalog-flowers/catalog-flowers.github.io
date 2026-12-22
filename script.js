@@ -836,7 +836,7 @@ function flowerPhotoFallback(img, original, placeholder) {
   const ordersSource = 'flowers-orders-20444989-v1';
   const seasonId = 'flowers-2026-2027';
   const endpoint = String(window.FLOWER_CATALOG_ENDPOINT || '').trim();
-  const actions = new Set(['order_submit','order_lookup','chat_summaries','chat_activate','chat_payment_details',
+  const actions = new Set(['order_submit','order_lookup','chat_summaries','chat_activate',
     'chat_history','chat_send','chat_read','chat_recover','chat_attachment','chat_verify_access','realtime_session','chat_push_subscribe']);
   const orderIdPattern = /^(?:#27\d{3,9}|F-\d{4}-\d{6,9})$/;
   const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -7776,7 +7776,7 @@ document.addEventListener("click", (e) => {
     if(session!==current)return;
     stopChatPolling();
     const owner=getOrder(current.access.orderId);
-    if(document.hidden||current.warning||current.startChoice&&!current.detailsPending||current.loading||current.busy||
+    if(document.hidden||current.warning||current.loading||current.busy||
        !owner||owner.chatToken!==current.access.chatToken||owner.syncState==='unavailable')return;
     // A verified, healthy realtime chat needs no periodic history request.
     // Pending activation / failed reconciliation must still recover even if SSE is ready.
@@ -7790,7 +7790,7 @@ document.addEventListener("click", (e) => {
   }
   function noteChatActivity() {
     const current=session;
-    if(!current||current.warning||current.startChoice||document.hidden)return;
+    if(!current||current.warning||document.hidden)return;
     current.lastActivityAt=Date.now();
     if(chatPollTimer===null)scheduleChatPolling(current);
   }
@@ -7861,7 +7861,7 @@ document.addEventListener("click", (e) => {
     stopChatPolling();
     current.historyEpoch++;
     forgetChatHistory(current.access);
-    current.active=false;current.canCompose=false;current.historyVerified=false;current.firstChatDraft=false;current.startChoice=false;current.detailsPending=false;
+    current.active=false;current.canCompose=false;current.historyVerified=false;current.firstChatDraft=false;
     current.hasHistory=false;current.renderedChat=null;
     current.initialWaiting=false;current.initialHistory=null;current.initialRevealToken=null;
     messagesEl.replaceChildren();$('orderChatLoading').hidden=true;
@@ -8171,17 +8171,11 @@ document.addEventListener("click", (e) => {
     if (session!==current) return;
     const queued=readPendingChats(current.access.orderId);
     const pending=queued[0];
-    const chooseStart=current.startChoice===true&&!current.active&&!current.warning;
-    const requesting=current.detailsPending===true;
-    $('orderChatStartChoices').hidden=!chooseStart;
-    $('orderChatPaymentDetails').disabled=requesting;
-    $('orderChatAskOther').disabled=requesting;
-    $('orderChatPaymentDetails').textContent=requesting?'Запрашиваем реквизиты…':'Узнать реквизиты для оплаты';
-    const enabled=!current.warning&&!chooseStart&&!requesting&&(current.receiptPending?current.firstChatDraft:current.canCompose);
+    const enabled=!current.warning&&(current.receiptPending?current.firstChatDraft:current.canCompose);
     // A verified order receipt can accept a draft while its chat activates.
     // Local file preparation is part of the draft. Sending still needs confirmation.
     input.disabled=!enabled;
-    input.placeholder=chooseStart?'Выберите действие выше':current.active?'Введите сообщение…':'Напишите продавцу…';
+    input.placeholder=current.active?'Введите сообщение…':'Напишите продавцу…';
     send.disabled=!enabled||(current.preparingFile===true&&!input.value.trim())||Boolean(pending?.invalid);
     send.textContent='➤';
     send.setAttribute('aria-label','Отправить');
@@ -8502,26 +8496,9 @@ document.addEventListener("click", (e) => {
   $('orderChatMaxBack').addEventListener('click',()=>closeChat());
   $('orderChatMaxContinue').addEventListener('click',()=>{
     if (!session) return;
-    const current=session;
-    current.warning=false;$('orderChatMaxWarning').hidden=true;
-    current.startChoice=!current.active;
-    configureComposer(current);
-    if(current.active)void loadChat(current,'chat_history');
-  });
-  $('orderChatAskOther').addEventListener('click',()=>{
-    const current=session;
-    if(!current||current.warning||!current.startChoice||current.detailsPending)return;
-    current.startChoice=false;
-    configureComposer(current);
-    void loadChat(current,'chat_history');
-    input.focus();
-  });
-  $('orderChatPaymentDetails').addEventListener('click',()=>{
-    const current=session;
-    if(!current||current.warning||!current.startChoice||current.detailsPending)return;
-    current.detailsPending=true;
-    configureComposer(current);
-    if(!current.loading)void loadChat(current,'chat_payment_details');
+    session.warning=false;$('orderChatMaxWarning').hidden=true;
+    configureComposer(session);
+    void loadChat(session,'chat_history');
   });
 
   const dateTime=value=>{
@@ -8954,7 +8931,6 @@ document.addEventListener("click", (e) => {
     if(confirmedWatch&&!summaryDirty.has(current.access.orderId))confirmedWatch.summaryKnown=true;
     if(session!==current)return;
     current.active=result.summary.isActive===true;
-    if(current.active){current.startChoice=false;current.detailsPending=false;}
     current.historyVerified=true;
     current.pollFailures=0;
     current.canCompose=current.active||!current.receiptPending;
@@ -8999,7 +8975,7 @@ document.addEventListener("click", (e) => {
       await markChatRead(current);
     }
   }
-  async function loadChat(current,action=current.detailsPending?'chat_payment_details':current.receiptPending?'chat_activate':'chat_history') {
+  async function loadChat(current,action=current.receiptPending?'chat_activate':'chat_history') {
     if (session!==current||current.loading||current.busy||current.warning||document.hidden) return;
     const owner=getOrder(current.access.orderId);
     if(!owner||owner.chatToken!==current.access.chatToken||owner.syncState==='unavailable')return;
@@ -9029,10 +9005,6 @@ document.addEventListener("click", (e) => {
           return;
         }
       }
-      if(action==='chat_payment_details'){
-        belongs(result,current.access);
-        if(result.summary.isActive!==true)throw new Error('Не удалось подтвердить начало переписки.');
-      }
       await acceptHistory(current,result);
       if(session===current&&current.historyEpoch===epoch&&current.historyVerified&&
          syncWatch&&healthyChatWatch(current.access)===syncWatch&&syncWatch.generation===syncGeneration&&
@@ -9051,19 +9023,6 @@ document.addEventListener("click", (e) => {
         }
         const prior=getOrder(current.access.orderId);
         const temporary=api.isTemporaryReadFailure(error)||error?.code==='FLOWER_ORDER_API';
-        if(action==='chat_payment_details'){
-          // A lost response must not start a second chat; the server's activation
-          // is idempotent and a retry returns existing history.
-          current.detailsPending=false;
-          current.startChoice=!current.active;
-          showChatError(errorText(error),()=>{
-            if(session!==current||current.active||!current.startChoice)return;
-            current.detailsPending=true;
-            configureComposer(current);
-            void loadChat(current,'chat_payment_details');
-          });
-          return;
-        }
         if(current.receiptPending&&action==='chat_activate'&&temporary&&
            prior?.chatToken===current.access.chatToken&&prior.syncState!=='unavailable'){
           // The user already chose the internal chat explicitly. Keep the
@@ -9102,12 +9061,7 @@ document.addEventListener("click", (e) => {
       }
     } finally {
       current.loading=false;
-      if(session===current){
-        $('orderChatLoading').hidden=!current.waitingForHistory||current.hasHistory;
-        configureComposer(current);
-        if(current.detailsPending&&action!=='chat_payment_details')void loadChat(current,'chat_payment_details');
-        else scheduleChatPolling(current);
-      }
+      if(session===current){$('orderChatLoading').hidden=!current.waitingForHistory||current.hasHistory;configureComposer(current);scheduleChatPolling(current);}
     }
   }
   attachButton.addEventListener('click',()=>{if(!fileInput.disabled)fileInput.click();});
@@ -9191,7 +9145,7 @@ document.addEventListener("click", (e) => {
   }
   function queueChatDrain(current,delay){
     const id=current.access.orderId,worker=chatOutbox.get(id),pending=readPendingChat(id);
-    if(!current.canCompose||current.receiptPending||current.warning||current.startChoice||current.detailsPending||worker?.busy||worker?.drainTimer||
+    if(!current.canCompose||current.receiptPending||current.warning||worker?.busy||worker?.drainTimer||
        getOrder(id)?.chatToken!==current.access.chatToken||!pending||pending.invalid)return;
     if(pending.retryFailures>=CHAT_AUTOMATIC_ATTEMPTS){showPausedChat(current);return;}
     chatOutbox.set(id,current);
@@ -9200,7 +9154,7 @@ document.addEventListener("click", (e) => {
   }
   async function drainChat(current,manual=false,renderedId=null){
     const id=current.access.orderId,worker=chatOutbox.get(id);
-    if(document.hidden||!current.canCompose||current.receiptPending||current.busy||current.warning||current.startChoice||current.detailsPending||
+    if(document.hidden||!current.canCompose||current.receiptPending||current.busy||current.warning||
        (worker!==current&&(worker?.busy||worker?.drainTimer)))return;
     const before=getOrder(id);
     if(!before||before.chatToken!==current.access.chatToken||before.syncState==='unavailable'){
@@ -9315,7 +9269,7 @@ document.addEventListener("click", (e) => {
   composer.addEventListener('submit',async event=>{
     event.preventDefault();
     const current=session;
-    if(!current||current.warning||current.startChoice||current.detailsPending||(current.receiptPending?!current.firstChatDraft:!current.canCompose))return;
+    if(!current||current.warning||(current.receiptPending?!current.firstChatDraft:!current.canCompose))return;
     const text=input.value.trim(),file=current.file;
     if(current.preparingFile&&!text)return;
     if(!text&&!file){await drainChat(current,true);return;}

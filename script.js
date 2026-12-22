@@ -7050,6 +7050,9 @@ document.addEventListener("click", (e) => {
       window.removeEventListener?.('online',resumeConnection);
       window.removeEventListener?.('offline',resumeConnection);
     };
+    // A non-secret handle for the current confirmed state stream; never expose its token.
+    stop.stateScope=()=>!stopped&&ready&&role==='state'&&session?.until>Date.now()
+      ?{epoch,recordId:session.id}:null;
     async function fastRequest(path,orderId,body) {
       if(stopped||!session?.fastText||session.until<=Date.now()||role==='state'||
          (path!=='send_text'&&!ready)||
@@ -7270,14 +7273,27 @@ document.addEventListener("click", (e) => {
   function samePaymentOwner(order,facts){
     return facts && facts.token===order.chatToken && facts.createdAt===order.createdAt &&
       Number.isFinite(facts.at) && ['unpaid','debt','paid','issued'].includes(facts.status) &&
-      Number.isFinite(facts.debt) && facts.debt>=0;
+      Number.isFinite(facts.debt) && facts.debt>=0 &&
+      (facts.stateOrderShape===undefined||typeof facts.stateOrderShape==='string'&&
+        stateComposition(order)===facts.stateOrderShape);
   }
   function currentPaymentFacts(order){
     const memory=realtimePayments.get(order.orderId);
     return samePaymentOwner(order,memory)?memory:undefined;
   }
+  // Legacy tabs require raw.token. A state-only overlay must never be readable by
+  // a client that cannot enforce its exact local item shape.
+  function readStoredPayment(raw){
+    if(raw?.stateOrderShape===undefined)return raw;
+    if(raw.format!=='state-payment/1'||typeof raw.stateAccess!=='string'||raw.token!==undefined)return;
+    const {stateAccess,format,...facts}=raw;return {...facts,token:stateAccess};
+  }
+  function storedPayment(facts){
+    if(facts.stateOrderShape===undefined)return facts;
+    const {token,...rest}=facts;return {...rest,format:'state-payment/1',stateAccess:token};
+  }
   function restorePaymentFacts(order,cached){
-    const memory=currentPaymentFacts(order),facts=cached[order.orderId];
+    const memory=currentPaymentFacts(order),facts=readStoredPayment(cached[order.orderId]);
     if(samePaymentOwner(order,facts)&&(!memory||facts.at>memory.at))realtimePayments.set(order.orderId,facts);
   }
   function persistPaymentFacts(order,facts){
@@ -7286,9 +7302,9 @@ document.addEventListener("click", (e) => {
       const others=Object.fromEntries(savedOrders.filter(row=>row.orderId!==order.orderId)
         .map(row=>[row.orderId,previous[row.orderId]])
         .filter(([id,value])=>value&&typeof id==='string'));
-      const old=previous[order.orderId];
+      const raw=previous[order.orderId],old=readStoredPayment(raw);
       localStorage.setItem(paymentCacheKey,JSON.stringify({...others,[order.orderId]:
-        samePaymentOwner(order,old)&&old.at>=facts.at?old:facts}));
+        samePaymentOwner(order,old)&&old.at>=facts.at?raw:storedPayment(facts)}));
     }catch{}
   }
   function paymentView(order) {
@@ -7348,16 +7364,73 @@ document.addEventListener("click", (e) => {
        applyRealtimeSnapshot(owner,access,snapshot))return true;
     if(facts.at<=(currentPaymentFacts(owner)?.at||0)||
        facts.total!==owner.total||facts.items!==owner.totalItems||facts.varieties!==owner.items?.length)return false;
+    return commitPaymentView(id,access,owner,facts);
+  }
+  function commitPaymentView(id,access,owner,facts,stateOrderShape=''){
     const previous=paymentView(owner);
     const label=facts.status==='paid'?'ОПЛАЧЕНО':facts.status==='issued'?'ВЫДАНО':
       facts.status==='debt'?'ТРЕБУЕТСЯ ДОПЛАТА '+money(facts.debt):'НЕ ОПЛАЧЕНО';
-    const confirmed={...facts,token:access.chatToken,createdAt:owner.createdAt,label};
+    const confirmed={...facts,token:access.chatToken,createdAt:owner.createdAt,label,
+      ...(stateOrderShape?{stateOrderShape}:{})};
     realtimePayments.set(id,confirmed);persistPaymentFacts(owner,confirmed);
     if(previous.status===facts.status&&previous.statusLabel===label)return true;
     if(session?.access.orderId===id&&session.access.chatToken===access.chatToken)updateChatHeader(owner);
     if(visible($('savedOrdersModal')))renderSavedOrdersList();
     if(savedSheetMode&&lastOrderId===id&&visible(sheetModal))paintSavedOrderStatus_(owner);
     return true;
+  }
+  // Pay projections arrive only in an authorized full summary, never in the PB record.
+  function stateComposition(order){
+    if(!Array.isArray(order?.items)||order.items.some(i=>!i))return null;
+    return JSON.stringify([order.total,order.issued,order.items.map(i=>[i.id,i.title,i.price,i.qty])]);
+  }
+  function stateMember(order){
+    return JSON.stringify([order.name,api.receivingCity(order.pickup),order.orderLabel||'']);
+  }
+  function bindStatePayment(watch,start,entry,owner){
+    const scope=watch.stop.stateScope?.(),p=entry.payProjection,o=entry.order;
+    if(!scope||scope.epoch!==start.scope?.epoch||scope.recordId!==start.scope.recordId||
+       watch.generation!==start.generation||watch.role!=='state'||!watch.ready||
+       watch.access.chatToken!==owner?.chatToken||watch.birth!==owner.createdAt||
+       owner.syncState!=='confirmed'||owner.chatActive||entry.summary?.isActive!==false||
+       !p||p.v!==1||p.seasonId!==api.seasonId||p.orderId!==owner.orderId||
+       o.orderId!==owner.orderId||o.seasonId!==api.seasonId||p.createdAt!==o.createdAt||
+       p.createdAt!==owner.createdAt||p.baseRevision!==o.revision||o.revision!==owner.revision||
+       o.status!==owner.status||o.prepayment!==owner.prepayment||o.debt!==owner.debt||
+       !Array.isArray(o.items)||stateComposition(o)!==stateComposition(owner)||stateMember(o)!==stateMember(owner)||owner.issued!==false||
+       !(owner.total>0)||owner.prepayment>owner.total||!Array.isArray(p.variants)||p.variants.length!==2)return;
+    const total=Math.round(owner.total*100),variants=p.variants;
+    if(new Set(variants.map(v=>v?.revision)).size!==2||new Set(variants.map(v=>v?.status)).size!==2||
+       !variants.every(v=>v&&typeof v.revision==='string'&&/^v1:[A-Za-z0-9_-]{43}$/.test(v.revision)&&
+         ['paid','unpaid'].includes(v.status)&&v.issued===false&&v.totalMinor===total&&
+         v.prepaymentMinor===(v.status==='paid'?total:0)&&v.debtMinor===total-v.prepaymentMinor&&
+         v.itemCount===owner.totalItems&&v.varietyCount===owner.items.length))return;
+    watch.statePay={scope,token:owner.chatToken,birth:p.createdAt,baseAt:Date.parse(o.revision),
+      composition:stateComposition(owner),member:stateMember(owner),variants:p.variants};
+  }
+  function acceptScopedStatePayment(watch,owner,event){
+    const p=watch.statePay,r=event?.record,scope=watch.stop.stateScope?.();
+    if(!p||!scope||watch.role!=='state'||!watch.ready||!owner||owner.chatActive||
+       owner.syncState!=='confirmed'||watch.access.orderId!==owner.orderId||
+       watch.access.chatToken!==owner.chatToken||p.token!==owner.chatToken||
+       p.birth!==owner.createdAt||watch.birth!==p.birth||
+       scope.epoch!==p.scope.epoch||scope.recordId!==p.scope.recordId||
+       !r||r.id!==scope.recordId||r.snapshot!=null||r.issued!==false||owner.issued!==false||
+       r.chat_active!==false||r.deleted!==false||stateComposition(owner)!==p.composition||stateMember(owner)!==p.member||
+       !['paid','unpaid'].includes(r.status)||typeof r.revision!=='string'||
+       !/^v1:[A-Za-z0-9_-]{43}$/.test(r.revision))return false;
+    const facts=window.FlowerPocketBase.readOrderFacts(event,owner.orderId);
+    if(!facts||!(facts.at>Math.max(p.baseAt,Date.parse(owner.revision),currentPaymentFacts(owner)?.at||0,watch.statePayAt||0))||
+       facts.total<=0||facts.total!==owner.total||facts.items!==owner.totalItems||
+       facts.varieties!==owner.items.length||
+       (facts.status==='paid'?facts.prepayment!==facts.total:facts.prepayment!==0)||
+       !p.variants.some(v=>v&&v.revision===r.revision&&v.status===r.status&&v.issued===false&&
+         v.totalMinor===r.total_minor&&v.prepaymentMinor===r.prepayment_minor&&v.debtMinor===r.debt_minor&&
+         v.itemCount===r.item_count&&v.varietyCount===r.variety_count))return false;
+    watch.statePayAt=facts.at;
+    // A newer identical visible state still fences an older in-flight Sheets result.
+    // Persist only the verified payment and its local order shape, never a proof tag or lease.
+    return commitPaymentView(owner.orderId,watch.access,owner,facts,p.composition);
   }
   function applyRealtimeMessage(id,event){
     const current=session,owner=getOrder(id),watch=realtimeWatches.get(id);
@@ -7475,7 +7548,7 @@ document.addEventListener("click", (e) => {
       // Like the tomato catalog: visibility stops fallback polling, not an
       // already authorized realtime connection. No new subscriptions in a hidden tab.
       if(access&&order.syncState!=='unavailable'&&(!document.hidden||realtimeWatches.has(access.orderId)))
-        wanted.set(access.orderId,{access,role:order.chatActive?'chat':'state'});
+        wanted.set(access.orderId,{access,birth:order.createdAt,role:order.chatActive?'chat':'state'});
     }
     for(const [id,watch] of realtimeWatches){
       const next=wanted.get(id);
@@ -7497,7 +7570,8 @@ document.addEventListener("click", (e) => {
             const unchanged=sameRealtimeOrder(id,event);
             const order=getOrder(id);
             const previous=order&&paymentView(order);
-            const applied=applyRealtimePayment(id,entry.access,event,!unchanged);
+            const applied=(entry.role==='state'&&acceptScopedStatePayment(watch,order,event))||
+              applyRealtimePayment(id,entry.access,event,!unchanged);
             const bundle=transport.readPaymentBundle?.(event,id);
             const delivered=bundle&&entry.role==='chat'&&applyRealtimeMessage(id,bundle);
             const updated=getOrder(id), next=updated&&paymentView(updated);
@@ -7544,7 +7618,7 @@ document.addEventListener("click", (e) => {
         },
         onState:ready=>{
           if(realtimeWatches.get(id)!==watch)return;
-          watch.ready=ready;watch.synced=false;watch.summaryKnown=false;watch.generation++;watch.pendingTextsPulled=false;
+          watch.statePay=null;watch.ready=ready;watch.synced=false;watch.summaryKnown=false;watch.generation++;watch.pendingTextsPulled=false;
           if(ready)realtimeSignal(id);
           if(session?.access.orderId===id){
             if(!ready)session.pendingRealtimeWatch=null;
@@ -7859,15 +7933,28 @@ document.addEventListener("click", (e) => {
     if (summaryRequest || document.hidden || !savedOrders.length) return summaryRequest;
     const requested=savedOrders.filter(order=>api.proof(order)&&(!ids||ids.has(order.orderId)));
     if (!requested.length) return;
-    const watchesAtStart=new Map(requested.map(order=>{const watch=realtimeWatches.get(order.orderId);return [order.orderId,{watch,generation:watch?.generation}];}));
+    const watchesAtStart=new Map(requested.map(order=>{
+      const watch=realtimeWatches.get(order.orderId),scope=watch?.stop.stateScope?.();
+      return [order.orderId,{watch,generation:watch?.generation,scope}];
+    }));
     summaryRequest=(async()=>{
       try {
-        const result=await api.post('chat_summaries',{orders:api.proofs(requested)});
+        const orders=api.proofs(requested).map(access=>watchesAtStart.get(access.orderId)?.scope
+          ?{...access,paymentProjectionVersion:1}:access);
+        const result=await api.post('chat_summaries',{orders});
         summaryFallbackFailures=0;summaryFallbackAfter=0;
         replaceReconciledOrders(api.reconcileSummaries(savedOrders,requested,result));
         for(const entry of result.summaries||[]){
           const id=entry.order?.orderId,start=watchesAtStart.get(id),watch=start?.watch;
-          if(watch?.ready&&realtimeWatches.get(id)===watch&&watch.generation===start.generation&&!summaryDirty.has(id))watch.summaryKnown=true;
+          if(watch?.ready&&realtimeWatches.get(id)===watch&&watch.generation===start.generation&&!summaryDirty.has(id)){
+            watch.summaryKnown=true;
+            if(start.scope){
+              watch.statePay=null;
+              if(!result.summaryFailures.some(f=>f?.orderId===id)&&
+                 result.summaries.filter(e=>e?.order?.orderId===id).length===1)
+                bindStatePayment(watch,start,entry,getOrder(id));
+            }
+          }
         }
       } catch (error) {
         for(const order of requested){const watch=realtimeWatches.get(order.orderId);if(watch)watch.summaryKnown=false;}

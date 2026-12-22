@@ -137,19 +137,20 @@ const isPushOrderId=id=>typeof id==='string'&&/^(?:#27\d{3,9}|F-\d{4}-\d{6,9})$/
 const FLOWER_BADGE_URL=new URL('./__flower_catalog_badge__',self.registration.scope).href;
 let flowerBadgePending=Promise.resolve();
 
-function updateFlowerBadge(count,tag,accounted,key) {
+function updateFlowerBadge(count,tag,accounted,key,readIds) {
   if(typeof self.navigator?.setAppBadge!=='function')return Promise.resolve();
   flowerBadgePending=flowerBadgePending.then(async()=>{
     const cache=await caches.open(OFFLINE_CACHE);
     const previous=await (await cache.match(FLOWER_BADGE_URL))?.json().catch(()=>null);
     const oldCount=Math.max(0,Number(previous?.count)||0);
     const tags=Array.isArray(previous?.tags)?previous.tags:[];
+    const read=Array.isArray(readIds)?readIds.slice(-350):previous?.read||[];
     const known=Array.isArray(accounted)?accounted.slice(-350):previous?.accounted||[];
     if(tag&&(tags.includes(tag)||(key&&known.includes(key))))return;
     const value=Math.min(999,tag?oldCount+1:count);
     if(tag)tags.push(tag);
     if(value!==oldCount||tag||Array.isArray(accounted)){
-      await cache.put(FLOWER_BADGE_URL,new Response(JSON.stringify({count:value,tags:tags.slice(-48),accounted:known})));
+      await cache.put(FLOWER_BADGE_URL,new Response(JSON.stringify({count:value,tags:tags.slice(-48),accounted:known,read})));
     }
     if(value)await self.navigator.setAppBadge(value);
     else await self.navigator.clearAppBadge?.();
@@ -165,6 +166,11 @@ function queueFlowerPush(tag,show,key){
     const saved=await cache?.match(url).then(r=>r?.json()).catch(()=>null);
     const tags=Array.isArray(saved)?saved:[];
     if(tags.includes(tag))return;
+    if(key&&cache){
+      await flowerBadgePending;
+      const badge=await cache.match(FLOWER_BADGE_URL).then(r=>r?.json()).catch(()=>null);
+      if(badge?.read?.includes(key))return;
+    }
     await show();
     await Promise.all([updateFlowerBadge(0,tag,null,key),
       cache?.put(url,new Response(JSON.stringify([...tags.slice(-511),tag]))).catch(()=>{})]);
@@ -431,7 +437,7 @@ self.addEventListener('message', event => {
   if (!client) return;
   if (event.data?.type === 'flower-catalog-badge-sync') {
     if (Number.isSafeInteger(event.data.count) && event.data.count>=0)
-      event.waitUntil(updateFlowerBadge(event.data.count,null,event.data.accounted));
+      event.waitUntil(updateFlowerBadge(event.data.count,null,event.data.accounted,null,event.data.read));
     return;
   }
   if(event.data?.type==='flower-photo-flow-resume'&&flowClients.has(client)){

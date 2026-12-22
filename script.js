@@ -1076,6 +1076,9 @@ function flowerPhotoFallback(img, original, placeholder) {
       next.chatActive = summary.isActive === true;
       next.unread = Math.max(0, Number(summary.unread) || 0);
       next.unreadTechnical = summary.unreadTechnical === true;
+      next.unreadEvents = Array.isArray(summary.unreadEvents)
+        ? summary.unreadEvents.slice(-64).filter(row=>Array.isArray(row)&&row.length===3&&
+          row.every(x=>typeof x==='string'&&x.length>0&&x.length<=180)&&Number.isFinite(Date.parse(row[2]))) : [];
       next.lastMessage = typeof summary.lastMessage === 'string' ? summary.lastMessage : '';
       next.lastAt = typeof summary.lastAt === 'string' ? summary.lastAt : '';
       next.lastMessageId=typeof summary.lastMessageId==='string'?summary.lastMessageId:'';
@@ -1236,7 +1239,7 @@ function flowerPhotoFallback(img, original, placeholder) {
   });
   window.addEventListener('online',resumeBotanicalPhotoFlow);
   window.addEventListener('pageshow',event=>{if(event.persisted)resumeBotanicalPhotoFlow();});
-  serviceWorker.register('./sw.js?v=20261213-photo-integrity31-push-open1-20261215-photo-flow12-rc1-20261218-balance20-combined-client-balance20-rc2-combined-client-startup-recovery-r1-polish1', { scope: './' }).catch(() => undefined);
+  serviceWorker.register('./sw.js?v=20261213-photo-integrity31-push-open1-20261215-photo-flow12-rc1-20261218-balance20-combined-client-balance20-rc2-combined-client-startup-recovery-r1-polish1-target1', { scope: './' }).catch(() => undefined);
 
 
 })();
@@ -4184,6 +4187,8 @@ document.body.appendChild(blocker);
       const orderId = result.orderId;
       // Полная карточка из Sheets, не сложение локального старого состава.
       const serverOrder = result.order;
+      // Phone-only receipts cannot disclose or infer the original pickup.
+      if (publicAddon) pickupText = "";
       if (!publicAddon) {
         name = serverOrder.name;
         pickupText = window.FlowerOrders.receivingCity(serverOrder.pickup);
@@ -4459,7 +4464,7 @@ document.getElementById("createOrderBtn").onclick = async () => {
       // При поиске только по телефону чужое имя не раскрывается.
       const verifiedCustomerName = data.customerNameVerified === true &&
         typeof data.name === "string" ? data.name.trim() : "";
-      foundClient = {...data,name:verifiedCustomerName,phone,pickup:getReceivingText()};
+      foundClient = {...data,name:verifiedCustomerName,phone,pickup:data.pickup ?? ""};
       if (verifiedCustomerName) nameInput.value = verifiedCustomerName;
       clientOrders = data.orders.map(entry => ({
         ...entry, totalQty:entry.order.itemCount, issued:entry.order.issued,
@@ -5806,6 +5811,7 @@ function renderSavedOrdersSummary() {
     } catch {}
     try {
       navigator.serviceWorker?.controller?.postMessage({type:"flower-catalog-badge-sync",count:unread,
+        read:typeof getReadChatMessages_==="function"?getReadChatMessages_():[],
         accounted:typeof getAccountedChatMessages_==="function"?getAccountedChatMessages_():[]});
     } catch {}
   }
@@ -7149,7 +7155,7 @@ document.addEventListener("click", (e) => {
   const ATTACHMENT_FILE_MAX = 1048576; // hard per-file limit, not a chat send gate
   const historyCacheKey = orderId => 'flowerOnlineChatHistoryV1:'+api.seasonId+':'+orderId;
   const readMessagesKey = orderId => 'flowerChatReadV1:'+api.seasonId+':'+orderId;
-  const READ_MESSAGE_LIMIT=32;
+  const READ_MESSAGE_LIMIT=64;
   let summaryRequest = null, session = null, shareId = '', listSignature = '', detailSignature = '';
   let summaryFallbackFailures=0,summaryFallbackAfter=0;
   let chatPollTimer = null;
@@ -7214,7 +7220,23 @@ document.addEventListener("click", (e) => {
     // A read boundary covers the summary. A late archive ID covers only its own event.
     const through=state.readAt>0&&baseIncomingAt<=state.readAt;
     const tailRead=state.readIds.has(order.lastIncomingMessageId)||lastIncoming?.locallyRead||lastIncoming?.readByClient;
-    const remaining=through?0:Math.max(0,(Number(order.unread)||0)-(tailRead?1:0));
+    // The same payment can arrive in the order bundle, message SSE and summary.
+    // Count each event once, including when its archive timestamp changes.
+    const indexed=new Map();
+    if(Array.isArray(order.unreadEvents)){
+      for(const row of order.unreadEvents){
+        if(Array.isArray(row)&&row.length===3&&time(row[2]))indexed.set(row[0],{id:row[1],at:row[2]});
+      }
+    }
+    const count=Math.max(0,Number(order.unread)||0);
+    let remaining=through?0:Math.max(0,count-(tailRead?1:0));
+    if(indexed.size&&count&&!through){
+      remaining=Math.max(0,count-indexed.size);
+      for(const {id,at} of indexed.values()){
+        const row=state.rows.get(id);
+        if(time(at)>state.readAt&&!state.readIds.has(id)&&!row?.locallyRead&&!row?.readByClient)remaining++;
+      }
+    }
     const baseRead=through||(tailRead&&!remaining);
     let lastAt=order.lastAt,lastMessage=order.lastMessage;
     const baseTechnical=!baseRead&&order.unreadTechnical===true;
@@ -7226,6 +7248,7 @@ document.addEventListener("click", (e) => {
       const at=time(row.createdAt);
       if(at>=time(lastAt)){lastAt=row.createdAt;lastMessage=messagePreview(row);}
       if(row.sender!=='client'&&!row.readByClient&&!row.locallyRead&&!state.readIds.has(row.messageId)&&at>state.readAt&&
+        !indexed.has(row.eventId||row.messageId)&&row.messageId!==order.lastIncomingMessageId&&
         time(row.sourceAt||row.createdAt)>baseAt){
         if(row.sender==='system')unreadTechnical=true;
         events.add(row.eventId||row.messageId);
@@ -7905,6 +7928,8 @@ document.addEventListener("click", (e) => {
       }
     }
   };
+  window.getReadChatMessages_=()=>savedOrders.flatMap(order=>
+    [...chatFacts(order).readIds].slice(-32).map(id=>order.orderId+':'+id));
   window.getAccountedChatMessages_=()=>savedOrders.flatMap(order=>{
     const rows=[...chatFacts(order).rows.values()].filter(row=>row.sender!=='client').slice(-32);
     return [order.lastIncomingMessageId,...rows.map(row=>row.messageId)].filter(Boolean)
@@ -7919,7 +7944,8 @@ document.addEventListener("click", (e) => {
       const state=realtimeChats.get(order.orderId);
       if(state&&state.token===order.chatToken&&state.birth===order.createdAt){
         for(const row of state.rows.values()){
-          if(row.sender==='client'||row.readByClient||row.locallyRead||isTechnicalCompanion(row))continue;
+          if(row.sender==='client'||row.readByClient||row.locallyRead||state.readIds.has(row.messageId)||
+             time(row.createdAt)<=state.readAt||isTechnicalCompanion(row))continue;
           const incoming=time(row.createdAt);
           if(incoming>at||(incoming===at&&!messageId)){at=incoming;messageId=row.messageId;}
         }
@@ -8143,17 +8169,18 @@ document.addEventListener("click", (e) => {
   }
   function configureComposer(current) {
     if (session!==current) return;
-    const pending=readPendingChat(current.access.orderId);
-    const enabled=current.canCompose&&!current.warning&&!current.receiptPending;
+    const queued=readPendingChats(current.access.orderId);
+    const pending=queued[0];
+    const enabled=!current.warning&&(current.receiptPending?current.firstChatDraft:current.canCompose);
     // A verified order receipt can accept a draft while its chat activates.
     // Local file preparation is part of the draft. Sending still needs confirmation.
-    input.disabled=!(enabled||current.firstChatDraft&&!current.warning&&current.receiptPending);
+    input.disabled=!enabled;
     input.placeholder=current.active?'Введите сообщение…':'Напишите продавцу…';
     send.disabled=!enabled||(current.preparingFile===true&&!input.value.trim())||Boolean(pending?.invalid);
     send.textContent='➤';
     send.setAttribute('aria-label','Отправить');
     attachButton.hidden=false;
-    const pendingFile=readPendingChats(current.access.orderId).some(row=>row.attachment);
+    const pendingFile=queued.some(row=>row.attachment);
     // One queued file at a time protects the existing localStorage outbox from overflow.
     // Never disable because history/config/aggregate quota has not loaded.
     fileInput.disabled=input.disabled||pendingFile;
@@ -8470,6 +8497,7 @@ document.addEventListener("click", (e) => {
   $('orderChatMaxContinue').addEventListener('click',()=>{
     if (!session) return;
     session.warning=false;$('orderChatMaxWarning').hidden=true;
+    configureComposer(session);
     void loadChat(session,'chat_history');
   });
 
@@ -8651,10 +8679,10 @@ document.addEventListener("click", (e) => {
     const file=pending.attachment,confirmed=message.attachment,access=current.access;
     if(!file||!confirmed?.attachmentId||confirmed.mime!==file.mime||!attachmentAccessValid(access))return;
     try {
+      const key=attachmentLoadKey(access,confirmed.attachmentId,file.mime,Number(confirmed.sizeBytes));
+      if(attachmentLoads.has(key))return;
       const blob=localAttachmentBlob(file);
       if(blob.size!==Number(confirmed.sizeBytes))return;
-      const key=attachmentLoadKey(access,confirmed.attachmentId,blob.type,blob.size);
-      if(attachmentLoads.has(key))return;
       const ready=Promise.resolve(blob);
       attachmentLoads.set(key,ready);
       const urls=current.attachmentUrls,pendingId='pending_'+pending.clientMessageId;
@@ -8925,6 +8953,7 @@ document.addEventListener("click", (e) => {
     if (!current.active&&current.receiptPending) {
       showChatError('Переписка ещё не начата.',()=>void loadChat(current,'chat_activate'));
     } else {
+      const firstActivation=current.receiptPending&&current.firstChatDraft;
       if (current.receiptPending) {
         // Только подтверждённая история активного чата завершает отправку.
         // При потере ответа итоговая карточка остаётся для безопасного повтора.
@@ -8934,7 +8963,13 @@ document.addEventListener("click", (e) => {
       const pending=readPendingChat(current.access.orderId);
       showChatError('');
       configureComposer(current);
-      if(pending&&!pending.invalid)queueChatDrain(current,0);
+      if(pending&&!pending.invalid){
+        // A text queued during activation takes priority over chat_read.
+        if(firstActivation&&!pending.attachment){
+          await drainChat(current);
+          if(session!==current)return;
+        }else queueChatDrain(current,0);
+      }
       if(current.active)void maybeShowChatPush(current);
       else closeChatPushPrompt();
       await markChatRead(current);
@@ -9234,7 +9269,7 @@ document.addEventListener("click", (e) => {
   composer.addEventListener('submit',async event=>{
     event.preventDefault();
     const current=session;
-    if(!current?.canCompose||current.receiptPending||current.warning)return;
+    if(!current||current.warning||(current.receiptPending?!current.firstChatDraft:!current.canCompose))return;
     const text=input.value.trim(),file=current.file;
     if(current.preparingFile&&!text)return;
     if(!text&&!file){await drainChat(current,true);return;}

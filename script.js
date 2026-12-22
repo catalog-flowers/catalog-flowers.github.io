@@ -6040,7 +6040,7 @@ function paintSavedOrderStatus_(order) {
   const payment = ONLINE_ORDERS && (window.flowerPaymentView_?.(order) || order);
   const unavailable = payment?.syncState === "unavailable";
   const label = unavailable ? "Заказ недоступен. Обратитесь к продавцу." :
-    payment?.syncState === "confirmed" ? window.FlowerOrders.statusText(payment) : "";
+    "";
   notice.classList.toggle("flower-sheet-notice", unavailable);
   notice.classList.toggle("order-chat-status", !unavailable);
   notice.dataset.status = payment?.status || "unknown";

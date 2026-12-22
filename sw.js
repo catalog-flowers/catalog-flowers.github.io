@@ -137,23 +137,40 @@ const isPushOrderId=id=>typeof id==='string'&&/^(?:#27\d{3,9}|F-\d{4}-\d{6,9})$/
 const FLOWER_BADGE_URL=new URL('./__flower_catalog_badge__',self.registration.scope).href;
 let flowerBadgePending=Promise.resolve();
 
-function updateFlowerBadge(count,tag) {
+function updateFlowerBadge(count,tag,accounted,key) {
   if(typeof self.navigator?.setAppBadge!=='function')return Promise.resolve();
   flowerBadgePending=flowerBadgePending.then(async()=>{
     const cache=await caches.open(OFFLINE_CACHE);
     const previous=await (await cache.match(FLOWER_BADGE_URL))?.json().catch(()=>null);
     const oldCount=Math.max(0,Number(previous?.count)||0);
     const tags=Array.isArray(previous?.tags)?previous.tags:[];
-    if(tag&&tags.includes(tag))return;
+    const known=Array.isArray(accounted)?accounted.slice(-350):previous?.accounted||[];
+    if(tag&&(tags.includes(tag)||(key&&known.includes(key))))return;
     const value=Math.min(999,tag?oldCount+1:count);
     if(tag)tags.push(tag);
-    if(value!==oldCount||tag){
-      await cache.put(FLOWER_BADGE_URL,new Response(JSON.stringify({count:value,tags:tags.slice(-48)})));
+    if(value!==oldCount||tag||Array.isArray(accounted)){
+      await cache.put(FLOWER_BADGE_URL,new Response(JSON.stringify({count:value,tags:tags.slice(-48),accounted:known})));
     }
     if(value)await self.navigator.setAppBadge(value);
     else await self.navigator.clearAppBadge?.();
   }).catch(()=>undefined);
   return flowerBadgePending;
+}
+
+let flowerPushQueue=Promise.resolve();
+function queueFlowerPush(tag,show,key){
+  const task=flowerPushQueue.then(async()=>{
+    const url=FLOWER_BADGE_URL+'-shown';
+    const cache=typeof caches==='undefined'?null:await caches.open(OFFLINE_CACHE).catch(()=>null);
+    const saved=await cache?.match(url).then(r=>r?.json()).catch(()=>null);
+    const tags=Array.isArray(saved)?saved:[];
+    if(tags.includes(tag))return;
+    await show();
+    await Promise.all([updateFlowerBadge(0,tag,null,key),
+      cache?.put(url,new Response(JSON.stringify([...tags.slice(-511),tag]))).catch(()=>{})]);
+  });
+  flowerPushQueue=task.catch(()=>{});
+  return task;
 }
 
 self.addEventListener('push', event=>{
@@ -162,12 +179,11 @@ self.addEventListener('push', event=>{
   if(payload?.channel!=='flowers'||payload.seasonId!==FLOWER_PUSH_SEASON||
      payload.kind!=='customer-chat'||!isPushOrderId(payload.orderId)||
      typeof payload.tag!=='string'||!payload.tag.startsWith('flowers:'))return;
-  const notification=self.registration.showNotification(String(payload.title||'Каталог Цветов'),{
+  event.waitUntil(queueFlowerPush(payload.tag,()=>self.registration.showNotification(String(payload.title||'Каталог Цветов'),{
     body:String(payload.body||'В заказе есть обновление.'),
     icon:new URL('./flower/pwa-icon-192.png',self.registration.scope).href,
     tag:payload.tag,renotify:false,data:{orderId:payload.orderId},
-  });
-  event.waitUntil(Promise.all([notification,updateFlowerBadge(0,payload.tag)]));
+  }),payload.messageId&&payload.orderId+':'+payload.messageId));
 });
 self.addEventListener('notificationclick',event=>{
   const id=event.notification.data?.orderId;
@@ -415,7 +431,7 @@ self.addEventListener('message', event => {
   if (!client) return;
   if (event.data?.type === 'flower-catalog-badge-sync') {
     if (Number.isSafeInteger(event.data.count) && event.data.count>=0)
-      event.waitUntil(updateFlowerBadge(event.data.count));
+      event.waitUntil(updateFlowerBadge(event.data.count,null,event.data.accounted));
     return;
   }
   if(event.data?.type==='flower-photo-flow-resume'&&flowClients.has(client)){

@@ -1069,7 +1069,10 @@ function flowerPhotoFallback(img, original, placeholder) {
     const newer = !old || revision>previousRevision || (revision===previousRevision && samePayment);
     const next = {...old,...(newer?confirmed:{}),schemaVersion:3,chatToken,
       phone:phone || old?.phone || '',requestIds:Array.from(new Set([...(old?.requestIds || []),...(requestId?[requestId]:[])]))};
-    if (newer && summary && summary.orderId === next.orderId) {
+    if (newer && summary && summary.orderId === next.orderId &&
+        (Date.parse(summary.lastAt)||0)>=(Date.parse(old?.lastAt)||0) &&
+        (Date.parse(summary.clientReadAt)||0)>=(Date.parse(old?.clientReadAt)||0)) {
+      next.clientReadAt=summary.clientReadAt||'';
       next.chatActive = summary.isActive === true;
       next.unread = Math.max(0, Number(summary.unread) || 0);
       next.unreadTechnical = summary.unreadTechnical === true;
@@ -1233,7 +1236,7 @@ function flowerPhotoFallback(img, original, placeholder) {
   });
   window.addEventListener('online',resumeBotanicalPhotoFlow);
   window.addEventListener('pageshow',event=>{if(event.persisted)resumeBotanicalPhotoFlow();});
-  serviceWorker.register('./sw.js?v=20261213-photo-integrity31-push-open1-20261215-photo-flow12-rc1-20261218-balance20-combined-client-balance20-rc2-combined-client-startup-recovery-r1', { scope: './' }).catch(() => undefined);
+  serviceWorker.register('./sw.js?v=20261213-photo-integrity31-push-open1-20261215-photo-flow12-rc1-20261218-balance20-combined-client-balance20-rc2-combined-client-startup-recovery-r1-polish1', { scope: './' }).catch(() => undefined);
 
 
 })();
@@ -5802,7 +5805,8 @@ function renderSavedOrdersSummary() {
       navigator.setAppBadge(unread).catch(() => undefined);
     } catch {}
     try {
-      navigator.serviceWorker?.controller?.postMessage({type:"flower-catalog-badge-sync",count:unread});
+      navigator.serviceWorker?.controller?.postMessage({type:"flower-catalog-badge-sync",count:unread,
+        accounted:typeof getAccountedChatMessages_==="function"?getAccountedChatMessages_():[]});
     } catch {}
   }
   banner.hidden = savedOrders.length === 0 && !(ONLINE_ORDERS && readPendingOrderRequest());
@@ -7161,6 +7165,8 @@ document.addEventListener("click", (e) => {
       mergeStoredChatRead(order.orderId,state);
       realtimeChats.set(order.orderId,state);
     }
+    state.serverReadAt=Math.max(state.serverReadAt,time(order.clientReadAt)||0);
+    state.readAt=Math.max(state.readAt,state.serverReadAt);
     return state;
   }
   function mergeStoredChatRead(id,state){
@@ -7825,6 +7831,11 @@ document.addEventListener("click", (e) => {
       }
     }
   };
+  window.getAccountedChatMessages_=()=>savedOrders.flatMap(order=>{
+    const rows=[...chatFacts(order).rows.values()].filter(row=>row.sender!=='client').slice(-32);
+    return [order.lastIncomingMessageId,...rows.map(row=>row.messageId)].filter(Boolean)
+      .map(id=>order.orderId+':'+id);
+  });
   window.getOrderChatUnreadTotal_=() => savedOrders.reduce((total,order)=>total+
     (order.syncState==='confirmed' ? Math.max(0,Number(summaryView(order).unread)||0) : 0),0);
   window.flowerOpticalIncomingSnapshot_=()=>{
@@ -7958,12 +7969,10 @@ document.addEventListener("click", (e) => {
     if ($('flowerDataDialog').open) $('flowerDataDialog').close();
     if (visible($('savedOrdersModal'))) closeSavedOrders();
     $('restoreOrderId').value='';$('restoreOrderPhone').value='+7';
-    $('restoreOrderProof').hidden=true;$('restoreOrderCode').value='';
     $('restoreOrderError').hidden=true;show(restoreModal,true);lockBody();
   }
   function closeRestore(returnToInfo=true) {
     if ($('restoreOrderSubmit').disabled) return;
-    $('restoreOrderCode').value='';
     show(restoreModal,false);
     unlockBody();
     if (returnToInfo) $('flowerDataDialog').showModal();
@@ -7985,23 +7994,15 @@ document.addEventListener("click", (e) => {
       error.textContent='Укажите номер заказа и полный номер телефона.';
       error.hidden=false;return;
     }
-    const parts=$('restoreOrderCode').value.trim().split(':');
-    const supplied=parts.length===1 ? parts[0] :
-      parts.length===2 && api.normalizeOrderId(parts[0])===orderId ? parts[1] : '';
-    const existingToken=api.proof(getOrder(orderId))?.chatToken||supplied;
-    if (!api.isToken(existingToken)) {
-      $('restoreOrderProof').hidden=false;
-      error.textContent='Укажите ключ доступа к заказу с прежнего устройства.';error.hidden=false;return;
-    }
     if (!getOrder(orderId) && savedOrders.length>=10) {
       error.textContent='Достигнут предел сохранённых заказов. Обратитесь к продавцу.';error.hidden=false;return;
     }
     submit.disabled=true;
     try {
-      const payload={orderId,phone,chatToken:existingToken};
+      const payload={orderId,phone};
       const result=belongs(await api.post('chat_recover',payload),{orderId});
       const chatToken=result.chatToken;
-      if (!api.isToken(chatToken)||(existingToken&&chatToken!==existingToken)) throw new Error('Не подтверждён доступ к заказу.');
+      if (!api.isToken(chatToken)) throw new Error('Не подтверждён доступ к заказу.');
       replaceOnlineSavedOrders(api.mergeOrder(savedOrders,result.order,{chatToken,phone:'+'+phone,summary:result.summary}));
       const serverRows=validatedChatRows(result.messages,{orderId,chatToken});
       if(result.messagesMode==='full')saveConfirmedHistory({orderId,chatToken},{...result,_serverRows:serverRows,

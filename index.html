@@ -1012,7 +1012,31 @@
       <span id="orderChatFileName"></span>
       <button type="button" id="removeOrderChatFile" aria-label="Убрать файл">×</button>
     </div>
-    <div id="orderChatQuotaRow" class="order-chat-quota" hidden><span id="orderChatQuota"></span></div>
+    <div id="orderChatQuotaRow" class="order-chat-quota" hidden>
+      <span id="orderChatQuota"></span>
+      <div id="orderChatStartChoices" role="group" aria-labelledby="orderChatStartTitle" hidden>
+        <div id="orderChatStartTitle">Чем помочь?</div>
+        <button type="button" id="orderChatPaymentDetails" class="flower-order-secondary">
+          <span class="chat-start-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 9h18M7 15h4"/></svg></span>
+          <span class="chat-start-label">Узнать реквизиты для оплаты</span>
+        </button>
+        <button type="button" id="orderChatAskOther" class="flower-order-secondary">
+          <span class="chat-start-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a8 8 0 0 1-8 8H5l1.5-3.5A8 8 0 1 1 20 11.5Z"/><path d="M9 10h6M9 13h4"/></svg></span>
+          <span class="chat-start-label">Спросить другое</span>
+        </button>
+      </div>
+    </div>
+    <style>
+      #orderChatStartChoices[hidden]{display:none!important}
+      #orderChatStartChoices{display:grid;gap:7px;margin:6px 0 4px;padding:10px;border:1px solid #ccd7be;border-radius:17px;background:linear-gradient(155deg,#f3f7ed,#e6eddc);box-shadow:inset 0 1px 0 #fff9;text-align:left}
+      #orderChatStartTitle{font-size:14px;font-weight:800;color:#506744;text-align:center;padding:1px 0 3px}
+      #orderChatStartChoices button{display:flex;align-items:center;gap:9px;width:100%;min-height:44px;margin:0;padding:5px 10px;border:1px solid #b9c9ad;border-radius:12px;background:linear-gradient(180deg,#f8fbf2,#dfebd7);color:#395735;font-family:inherit;font-size:14px;font-weight:700;line-height:1.2;text-align:left;box-shadow:0 1px 3px #344c3420,inset 0 1px 0 #fff;cursor:pointer}
+      #orderChatStartChoices #orderChatAskOther{border-color:#c9bdd4;background:linear-gradient(180deg,#faf7fb,#e9e1ef);color:#63516f}
+      #orderChatStartChoices .chat-start-icon{display:grid;place-items:center;flex:0 0 31px;width:31px;height:31px;border:1px solid currentColor;border-radius:10px;background:#ffffff75}
+      #orderChatStartChoices .chat-start-label{flex:1;min-width:0}
+      #orderChatStartChoices button:disabled{opacity:.65;cursor:default}
+      #orderChatStartChoices button:active:not(:disabled){transform:translateY(1px)}
+    </style>
     <form id="orderChatComposer" class="order-chat-composer">
       <button type="button" id="orderChatAttachButton" class="order-chat-attach" aria-label="Прикрепить чек или изображение"><span aria-hidden="true">+</span></button>
       <input id="orderChatFile" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" hidden>
@@ -1189,7 +1213,7 @@
 
 <script>
 if (!window.__flowerBrowserBlocked) {
-  document.write('<script src="./script.js?v=20261212-smart-chat30-messenger21-attachment10-browserfit10-pushchat1-badge1-chatcatchup1-iconbadge2-recovery10-directwebp21-integrity31-greeting10-push-open1-opticalmotion10-cartpolish11-popupsmooth10-smoothexit10-smoothentrance12-orderreliability10-modalexit11-20261215-photo-flow12-rc1-20261215-botanical-smart-start10-rc1-20261216-botanical-instant-launch10-rc1-20261216-botanical-instant-touch11-cart-quantity10-rc1-20261218-balance20-combined-client-balance20-rc2-combined-client-chat-realtime-recovery10-read-continuity10-season-ready-rc1-chat-resume-01-post-live-02-chat-continuity-transaction-state-r1-sync-integrity-r1-messaging-r1-release-safety-B-security-recovery-r1-seasonready-popup-r1-customer-identity10-payment-reconcile-r1-snapshot-sync-r1-card-sync-r2-payment-chat-gap-r1-first-chat-draft-r1-recovery-2027-01-polish1-state-payment-v1-target1-card-city-fix1"><\/script>');
+  document.write('<script src="./script.js?v=20261212-smart-chat30-messenger21-attachment10-browserfit10-pushchat1-badge1-chatcatchup1-iconbadge2-recovery10-directwebp21-integrity31-greeting10-push-open1-opticalmotion10-cartpolish11-popupsmooth10-smoothexit10-smoothentrance12-orderreliability10-modalexit11-20261215-photo-flow12-rc1-20261215-botanical-smart-start10-rc1-20261216-botanical-instant-launch10-rc1-20261216-botanical-instant-touch11-cart-quantity10-rc1-20261218-balance20-combined-client-balance20-rc2-combined-client-chat-realtime-recovery10-read-continuity10-season-ready-rc1-chat-resume-01-post-live-02-chat-continuity-transaction-state-r1-sync-integrity-r1-messaging-r1-release-safety-B-security-recovery-r1-seasonready-popup-r1-customer-identity10-payment-reconcile-r1-snapshot-sync-r1-card-sync-r2-payment-chat-gap-r1-first-chat-draft-r1-recovery-2027-01-polish1-state-payment-v1-target1-card-city-fix1-max-start1-polish1"><\/script>');
 }
 </script>
 

@@ -8855,7 +8855,7 @@ document.addEventListener("click", (e) => {
     if(result.duplicate!==false){clearPaymentDetailsPreview(current);return;}
     const rows=validatedChatRows(result.messages,current.access);
     const question=rows.find(row=>row.sender==='client'&&row.type==='text'&&row.messageId.startsWith('start_')&&
-      row.text==='Можно узнать реквизиты для оплаты?');
+      row.text==='Здравствуйте! Можно узнать реквизиты для оплаты?');
     if(!question||!rows.some(row=>row.sender==='seller'&&row.eventId===question.eventId)){
       clearPaymentDetailsPreview(current);return;
     }

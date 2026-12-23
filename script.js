@@ -7864,6 +7864,7 @@ document.addEventListener("click", (e) => {
     current.active=false;current.canCompose=false;current.historyVerified=false;current.firstChatDraft=false;current.startChoice=false;current.detailsPending=false;
     current.hasHistory=false;current.renderedChat=null;
     current.initialWaiting=false;current.initialHistory=null;current.initialRevealToken=null;
+    current.paymentIntro=null;current.paymentReplyEvent=null;
     messagesEl.replaceChildren();$('orderChatLoading').hidden=true;
     configureComposer(current);
     showChatError('Доступ к заказу не подтверждён.');
@@ -8173,7 +8174,7 @@ document.addEventListener("click", (e) => {
     const pending=queued[0];
     const chooseStart=current.startChoice===true&&!current.active&&!current.warning;
     const requesting=current.detailsPending===true;
-    $('orderChatStartChoices').hidden=!chooseStart;
+    $('orderChatStartChoices').hidden=!chooseStart||requesting;
     $('orderChatPaymentDetails').disabled=requesting;
     $('orderChatAskOther').disabled=requesting;
     const paymentButton=$('orderChatPaymentDetails');
@@ -8182,7 +8183,7 @@ document.addEventListener("click", (e) => {
     // A verified order receipt can accept a draft while its chat activates.
     // Local file preparation is part of the draft. Sending still needs confirmation.
     input.disabled=!enabled;
-    input.placeholder=chooseStart?'Выберите действие выше':current.active?'Введите сообщение…':'Напишите продавцу…';
+    input.placeholder=requesting?'Отправляем запрос…':chooseStart?'Выберите действие выше':current.active?'Введите сообщение…':'Напишите продавцу…';
     send.disabled=!enabled||(current.preparingFile===true&&!input.value.trim())||Boolean(pending?.invalid);
     send.textContent='➤';
     send.setAttribute('aria-label','Отправить');
@@ -8822,25 +8823,53 @@ document.addEventListener("click", (e) => {
       void maybeShowChatPush(current);
     },SELLER_DELAY);
   }
+  function showPaymentDetailsPreview(current) {
+    if(current.active||current.initialWaiting)return;
+    const revealToken={};
+    current.initialRevealToken=revealToken;
+    current.initialWaiting=true;
+    current.paymentIntro={startedAt:performance.now(),priorHasHistory:current.hasHistory};
+    const question={orderId:current.access.orderId,seasonId:api.seasonId,sender:'client',
+      createdAt:new Date().toISOString(),messageId:'preview_payment_question',type:'text',
+      text:'Можно узнать реквизиты для оплаты?',provisional:true,pendingDelivery:'…'};
+    renderHistory(current,[question],true);
+    $('orderChatLoading').hidden=true;
+  }
+  function clearPaymentDetailsPreview(current,restore=false) {
+    const intro=current.paymentIntro;
+    if(!intro)return;
+    current.paymentIntro=null;current.paymentReplyEvent=null;
+    current.initialWaiting=false;current.initialRevealToken=null;
+    if(restore){
+      if(current.initialHistory)renderHistory(current,current.initialHistory);
+      else {
+        messagesEl.replaceChildren();
+        current.renderedChat=null;current.hasHistory=intro.priorHasHistory;
+      }
+    }
+  }
   function delayPaymentDetailsReply(current,result) {
-    // Animate only a newly committed payment-details activation, not a replay.
-    if(result.duplicate!==false||current.active||current.initialWaiting)return;
+    const intro=current.paymentIntro;
+    if(!intro)return;
+    // Do not simulate typing for a replay of an already-existing conversation.
+    if(result.duplicate!==false){clearPaymentDetailsPreview(current);return;}
     const rows=validatedChatRows(result.messages,current.access);
     const question=rows.find(row=>row.sender==='client'&&row.type==='text'&&row.messageId.startsWith('start_')&&
       row.text==='Можно узнать реквизиты для оплаты?');
-    if(!question||!rows.some(row=>row.sender==='seller'&&row.eventId===question.eventId))return;
-    current.initialWaiting=true;
+    if(!question||!rows.some(row=>row.sender==='seller'&&row.eventId===question.eventId)){
+      clearPaymentDetailsPreview(current);return;
+    }
+    const remaining=Math.max(0,3000-(performance.now()-intro.startedAt));
+    if(!remaining){clearPaymentDetailsPreview(current);return;}
     current.paymentReplyEvent=question.eventId;
-    const revealToken={};
-    current.initialRevealToken=revealToken;
+    const revealToken=current.initialRevealToken;
     setTimeout(()=>{
       if(session!==current||current.initialRevealToken!==revealToken)return;
-      current.initialWaiting=false;current.paymentReplyEvent=null;current.initialRevealToken=null;
-      if(current.initialHistory)renderHistory(current,current.initialHistory);
+      clearPaymentDetailsPreview(current,true);
       configureComposer(current);
       void markChatRead(current);
       void maybeShowChatPush(current);
-    },3000);
+    },remaining);
   }
   function renderHistory(current,messages,preview=false) {
     let rows=validatedChatRows(messages,current.access);
@@ -8909,7 +8938,7 @@ document.addEventListener("click", (e) => {
     if(waiting) {
       const dots=element('div','chat-initial-dots order-chat-loading');
       dots.setAttribute('role','status');
-      dots.setAttribute('aria-label',preview?'Отправляем заказ':'Ожидаем ответ');
+      dots.setAttribute('aria-label',current.paymentIntro?'Продавец печатает…':preview?'Отправляем заказ':'Ожидаем ответ');
       for(let i=0;i<3;i++) {
         const dot=element('span','','●');dot.setAttribute('aria-hidden','true');dots.append(dot);
       }
@@ -9036,6 +9065,7 @@ document.addEventListener("click", (e) => {
       if(!Number.isInteger(current.greetingHour))current.greetingHour=new Date().getHours();
       if(before)showInitialPreview(current,before);
     }
+    if(action==='chat_payment_details')showPaymentDetailsPreview(current);
     try {
       const {base,body}=historyPayload(current.access);
       const payload=action==='chat_activate'&&current.receiptPending
@@ -9077,9 +9107,7 @@ document.addEventListener("click", (e) => {
         if(action==='chat_payment_details'){
           // A lost response must not start a second chat; the server's activation
           // is idempotent and a retry returns existing history.
-          if(current.paymentReplyEvent){
-            current.initialWaiting=false;current.paymentReplyEvent=null;current.initialRevealToken=null;
-          }
+          clearPaymentDetailsPreview(current,true);
           current.detailsPending=false;
           current.startChoice=!current.active;
           showChatError(errorText(error),()=>{

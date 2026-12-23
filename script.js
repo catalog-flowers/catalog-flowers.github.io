@@ -8831,7 +8831,7 @@ document.addEventListener("click", (e) => {
     current.paymentIntro={startedAt:performance.now(),priorHasHistory:current.hasHistory};
     const question={orderId:current.access.orderId,seasonId:api.seasonId,sender:'client',
       createdAt:new Date().toISOString(),messageId:'preview_payment_question',type:'text',
-      text:'Можно узнать реквизиты для оплаты?',provisional:true,pendingDelivery:'…'};
+      text:'Здравствуйте! Можно узнать реквизиты для оплаты?',provisional:true,pendingDelivery:'…'};
     renderHistory(current,[question],true);
     $('orderChatLoading').hidden=true;
   }

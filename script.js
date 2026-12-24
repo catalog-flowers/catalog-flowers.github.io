@@ -837,13 +837,14 @@ function flowerPhotoFallback(img, original, placeholder) {
   const seasonId = 'flowers-2026-2027';
   const endpoint = String(window.FLOWER_CATALOG_ENDPOINT || '').trim();
   const actions = new Set(['order_submit','order_lookup','chat_summaries','chat_activate','chat_payment_details',
-    'chat_history','chat_send','chat_read','chat_recover','chat_attachment','chat_verify_access','realtime_session','chat_push_subscribe']);
+    'chat_history','chat_send','chat_read','chat_recover','chat_attachment','chat_verify_access','realtime_session','chat_push_subscribe','chat3_session','chat3_sessions','chat3_activation','chat3_recover']);
   const orderIdPattern = /^(?:#27\d{3,9}|F-\d{4}-\d{6,9})$/;
   const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   const statuses = new Set(['unpaid','debt','paid','issued']);
-  const temporaryReadCodes = new Set(['SERVER_UNAVAILABLE','CHAT_UNAVAILABLE','ORDERS_CONFIG_UNAVAILABLE','BUSY','REQUEST_TIMEOUT','NETWORK_ERROR']);
-  let cachedConfig = null, configAt = 0, configRequest = null;
+  const temporaryReadCodes = new Set(['CHAT3_UNAVAILABLE','CHAT3_ACTIVATION_STALE','CHAT3_BASELINE_REQUIRED','SERVER_UNAVAILABLE','CHAT_UNAVAILABLE','ORDERS_CONFIG_UNAVAILABLE','BUSY','REQUEST_TIMEOUT','NETWORK_ERROR']);
+  let cachedConfig = null, configAt = 0, configRequest = null, chatAuthority=null;
+  const nativeAuthority=()=>chatAuthority==='pocketbase-v3';
 
   function failure(message, code = 'FLOWER_ORDER_API') {
     return Object.assign(new Error(message), {code});
@@ -895,6 +896,7 @@ function flowerPhotoFallback(img, original, placeholder) {
           typeof data.chatEnabled !== 'boolean') {
         throw failure('Сервер не относится к этому сезону каталога цветов.');
       }
+      if(data.chatAuthority==='pocketbase-v3')chatAuthority='pocketbase-v3';else if(data.chatAuthority==null||data.chatAuthority==='legacy'){if(chatAuthority===null)chatAuthority='legacy';}else throw failure('Неизвестный режим чата.','CHAT3_UNAVAILABLE');
       cachedConfig = Object.freeze({...data});
       configAt = Date.now();
       return cachedConfig;
@@ -902,7 +904,164 @@ function flowerPhotoFallback(img, original, placeholder) {
     try { return await configRequest; }
     finally { configRequest = null; }
   }
-  async function post(action, payload, {timeoutMs = 30000, retry = false} = {}) {
+
+  // Candidate Chat3 transport. Grants never leave this page's memory.
+  const nativeActions=new Set(['chat_history','chat_send','chat_read','chat_attachment','chat_summaries','chat_activate','chat_payment_details','chat_recover','realtime_session']);
+  const nativeOrigin='https://server-flower.duckdns.org',nativeGrants=new Map(),nativeInflight=new Map();
+  const nativeKey=p=>p.orderId+':'+p.chatToken;
+  const nativeEpoch=p=>nativeGrants.get(nativeKey(p))?.epoch||'';
+  const nativeError=(code='CHAT3_UNAVAILABLE',message='Чат временно недоступен. Повторите запрос.')=>failure(message,code);
+  function checkedGrant(g,p){
+    if(g?.success===false)throw nativeError(g.code,g.message||g.error);
+    if(!(g?.success===true&&g.chatAuthority==='pocketbase-v3'&&g.role==='client'&&g.apiBase===nativeOrigin&&
+      g.seasonId===seasonId&&g.orderId===p.orderId&&g.expiresIn===900&&isToken(p.chatToken)&&
+      /^[A-Za-z0-9._:-]{8,64}$/.test(g.epoch)&&/^[a-z0-9]{15}$/.test(g.threadRecordId)&&
+      typeof g.orderBirth==='string'&&Number.isFinite(Date.parse(g.orderBirth))&&typeof g.token==='string'&&g.token.length>40&&!/\s/.test(g.token)))throw nativeError();
+    const cache={...g,until:Date.now()+840000},old=nativeGrants.get(nativeKey(p));
+    if(old?.epoch===cache.epoch&&old.orderBirth===cache.orderBirth&&old.sourceVersion>cache.sourceVersion&&old.until>Date.now()+30000)return old;
+    nativeGrants.set(nativeKey(p),cache);return cache;
+  }
+  let grantBatch=[],grantBatchTimer=null;
+  function scheduledGrant(p){
+    return new Promise((resolve,reject)=>{
+      grantBatch.push({p,resolve,reject});
+      if(grantBatchTimer===null)grantBatchTimer=setTimeout(flushGrantBatch,0);
+    });
+  }
+  async function flushGrantBatch(){
+    grantBatchTimer=null;const batch=grantBatch.splice(0,10);
+    if(grantBatch.length)grantBatchTimer=setTimeout(flushGrantBatch,0);
+    if(batch.length===1){const {p,resolve,reject}=batch[0];try{resolve(checkedGrant(await sheetPost('chat3_session',{orderId:p.orderId,chatToken:p.chatToken},{timeoutMs:35000}),p));}catch(error){reject(error);}return;}
+    try{
+      const response=await sheetPost('chat3_sessions',{orders:batch.map(({p})=>({orderId:p.orderId,chatToken:p.chatToken}))},{timeoutMs:35000});
+      if(response?.success!==true||response.seasonId!==seasonId||!Array.isArray(response.sessions)||!Array.isArray(response.summaryFailures))throw nativeError();
+      for(const {p,resolve,reject} of batch){try{
+        const matched=response.sessions.filter(g=>g.orderId===p.orderId),errors=response.summaryFailures.filter(e=>e.orderId===p.orderId);
+        if(matched.length!==1||errors.length)throw nativeError(errors.length===1?errors[0].code:'CHAT3_UNAVAILABLE');
+        resolve(checkedGrant(matched[0],p));
+      }catch(error){reject(error);}}
+    }catch(error){for(const {reject} of batch)reject(error);}
+  }
+  async function nativeGrant(p,force=false){
+    if(!isOrderId(p?.orderId)||!isToken(p?.chatToken))throw nativeError('CHAT_ACCESS_DENIED');
+    const key=nativeKey(p),cached=nativeGrants.get(key);
+    if(!force&&cached?.until>Date.now()+30000)return cached;
+    if(nativeInflight.has(key))return nativeInflight.get(key);
+    const task=force?sheetPost('chat3_session',{orderId:p.orderId,chatToken:p.chatToken},{timeoutMs:35000}).then(g=>checkedGrant(g,p)):scheduledGrant(p);
+    nativeInflight.set(key,task);try{return await task;}finally{if(nativeInflight.get(key)===task)nativeInflight.delete(key);}
+  }
+  async function nativeCall(path,grant,payload){
+    if(!['history','send','read','attachment','summaries'].includes(path))throw nativeError();
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
+    try{
+      const response=await fetch(nativeOrigin+'/api/flowers/chat3/'+path,{method:'POST',credentials:'omit',
+        redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',signal:controller.signal,
+        headers:{Authorization:grant.token,'Content-Type':'application/json'},
+        body:JSON.stringify({orderId:grant.orderId,birth:grant.orderBirth,...payload})});
+      const data=await response.json().catch(()=>null);
+      if(!response.ok||data?.success!==true){
+        const code=typeof data?.code==='string'?data.code:'CHAT3_UNAVAILABLE';
+        throw Object.assign(nativeError(code,data?.message||data?.error),{httpStatus:response.status});
+      }
+      if(path==='history'||path==='send'||path==='summaries'){
+        if((path!=='summaries'&&data.epoch!==grant.epoch)||data.order?.orderId!==grant.orderId||data.order?.createdAt!==grant.orderBirth||data.order?.seasonId!==seasonId||
+          data.summary?.orderId!==grant.orderId)throw nativeError();
+      }else if(data.orderId!==grant.orderId||(path==='read'&&data.orderCreatedAt!==grant.orderBirth))throw nativeError();
+      if(data.messages&&(!Array.isArray(data.messages)||data.messages.some(m=>m.orderBirth!==grant.orderBirth||
+        m.orderId!==grant.orderId||m.seasonId!==seasonId)))throw nativeError();
+      if(path==='send'&&(!data.message||data.message.orderBirth!==grant.orderBirth||data.message.orderId!==grant.orderId||data.message.seasonId!==seasonId||data.message.sender!=='client'||data.message.clientMessageId!==payload.clientMessageId))throw nativeError();
+      return data;
+    } catch(error){if(error?.code)throw error;throw nativeError(error?.name==='AbortError'?'REQUEST_TIMEOUT':'NETWORK_ERROR');}
+    finally{clearTimeout(timer);}
+  }
+  async function nativeRequest(path,p,payload,grant=null){
+    grant=grant||await nativeGrant(p);
+    try{return await nativeCall(path,grant,payload);}
+    catch(error){
+      if(error.httpStatus!==401&&error.httpStatus!==403&&error.code!=='CHAT3_ACTIVATION_STALE')throw error;
+      const refreshed=await nativeGrant(p,true);
+      if(refreshed.orderBirth!==grant.orderBirth||refreshed.epoch!==grant.epoch)throw nativeError('CHAT_ACCESS_DENIED');
+      return nativeCall(path,refreshed,payload);
+    }
+  }
+  async function nativeHistory(p,cursor='',first=null,grant=null){
+    let result=first;
+    if(!result){
+      try{result=await nativeRequest('history',p,cursor?{afterMessageId:cursor}:{},grant);}
+      catch(error){if(error.code!=='INVALID_CURSOR'||!cursor)throw error;result=await nativeRequest('history',p,{},grant);}
+    }
+    const mode=result.messagesMode,rows=[...result.messages],seen=new Set(rows.map(m=>m.messageId));
+    let pages=0,tail=result.historyCursor;
+    while(result.more){
+      if(!tail||++pages>40)throw nativeError();
+      const next=await nativeRequest('history',p,{afterMessageId:tail},grant);
+      if(!next.historyCursor||next.historyCursor===tail||next.messages.some(m=>seen.has(m.messageId)))throw nativeError();
+      for(const row of next.messages){rows.push(row);seen.add(row.messageId);}
+      tail=next.historyCursor;result={...result,...next};
+    }
+    return {...first,...result,messagesMode:mode,messages:rows,historyCursor:tail,more:false,
+      ...(first?.message?{message:first.message,duplicate:first.duplicate}:{})};
+  }
+  async function nativePost(action,p){
+    if(action==='chat_summaries'){
+      const orders=(p.orders||[]).slice(0,10),summaries=[],summaryFailures=[];
+      await Promise.all(orders.map(async proof=>{
+        try{summaries.push(await nativeRequest('summaries',proof,{}));}
+        catch(error){summaryFailures.push({orderId:proof.orderId,code:error?.code||'CHAT3_UNAVAILABLE'});}
+      }));
+      return {success:true,seasonId,summaries,summaryFailures};
+    }
+    if(action==='realtime_session')return nativeGrant(p);
+    if(action==='chat_recover'){
+      const g=await sheetPost('chat3_recover',{orderId:p.orderId,phone:p.phone});
+      const proof={orderId:p.orderId,chatToken:g.chatToken},grant=checkedGrant(g,proof);
+      return {...await nativeHistory(proof,'',null,grant),chatToken:proof.chatToken};
+    }
+    if(action==='chat_activate'||action==='chat_payment_details'){
+      const mode=action==='chat_payment_details'?'details':'explicit';
+      const g=await sheetPost('chat3_activation',{orderId:p.orderId,chatToken:p.chatToken,activationMode:mode,
+        ...(p.addonReceipt?{addonReceipt:p.addonReceipt}:{}),...(Number.isInteger(p.greetingHour)?{greetingHour:p.greetingHour}:{})});
+      const grant=checkedGrant(g,p);
+      const result=await nativeHistory(p,p.chatEpoch===grant.epoch?p.afterMessageId||'':'',null,grant);
+      // Preserve approved 3-second typing animation only for a newly committed, actual starter group.
+      // An existing chat or a retry must not replay the animation.
+      const created=g.activationRequested===true&&typeof g.activationEventId==='string'&&g.activationEventId.startsWith('start_')&&
+        result.messages.some(row=>row.eventId===g.activationEventId&&row.messageId===g.activationEventId+'_0'&&row.sender==='client');
+      return {...result,duplicate:!created,addonDelivered:g.addonDelivered===true,addonRequestId:g.addonRequestId};
+    }
+    if(action==='chat_history'){
+      const grant=await nativeGrant(p);return nativeHistory(p,p.chatEpoch===grant.epoch?p.afterMessageId||'':'',null,grant);
+    }
+    if(action==='chat_read'){
+      if(typeof p.throughMessageId!=='string'||!p.throughMessageId)throw nativeError('INVALID_CURSOR');
+      return nativeRequest('read',p,{throughMessageId:p.throughMessageId});
+    }
+    if(action==='chat_attachment')return nativeRequest('attachment',p,{attachmentId:p.attachmentId});
+    if(action==='chat_send'){
+      const grant=await nativeGrant(p);
+      const body={clientMessageId:p.clientMessageId,text:p.text,...(p.attachment?{attachment:p.attachment}:{}),
+        ...(p.chatEpoch===grant.epoch&&p.afterMessageId?{afterMessageId:p.afterMessageId}:{})};
+      let result;
+      try{result=await nativeRequest('send',p,body,grant);}
+      catch(error){if(error.code!=='INVALID_CURSOR'||!body.afterMessageId)throw error;delete body.afterMessageId;result=await nativeRequest('send',p,body,grant);}
+      return nativeHistory(p,'',result,grant);
+    }
+    throw nativeError();
+  }
+  async function post(action,payload,options={}){
+    if(nativeActions.has(action)){
+      if(chatAuthority===null)await getConfig();
+      if(nativeAuthority())return nativePost(action,payload);
+    }
+    const result=await sheetPost(action,payload,options);
+    if(nativeActions.has(action)&&result?.success===false&&result.code==='CHAT3_CLIENT_REQUIRED'){
+      await getConfig({fresh:true});
+      if(nativeAuthority())return nativePost(action,payload);
+    }
+    return result;
+  }
+
+  async function sheetPost(action, payload, {timeoutMs = 30000, retry = false} = {}) {
     if (!actions.has(action)) throw failure('Неизвестное действие каталога цветов.');
     // Chat / realtime requests are authenticated and checked by Apps Script.
     // A separate public settings request must not delay every chat operation.
@@ -1140,7 +1299,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     return order.statusLabel || '';
   }
   window.FlowerOrders=Object.freeze({isOnline:!!endpoint,source,ordersSource,seasonId,getConfig,post,lookup,requestId,
-    orderPayload,mergeOrder,reconcileSummaries,proof,proofs,isOrderId,normalizeOrderId,isToken,statusText,receivingCity,isTemporaryReadFailure});
+    orderPayload,mergeOrder,reconcileSummaries,proof,proofs,isOrderId,normalizeOrderId,isToken,statusText,receivingCity,isTemporaryReadFailure,nativeAuthority,nativeEpoch});
 })();
 ;
 
@@ -6947,7 +7106,7 @@ document.addEventListener("click", (e) => {
         readByClient:previous?.readByClient===true||row.readByClient===true,
         readBySeller:previous?.readBySeller===true||row.readBySeller===true});
     }
-    return [...result.values()].sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt));
+    return [...result.values()].sort((a,b)=>Number.isSafeInteger(a.seq)&&Number.isSafeInteger(b.seq)?a.seq-b.seq:Date.parse(a.createdAt)-Date.parse(b.createdAt));
   }
   function connect({authorize,role,onEvent,onState}) {
     if(typeof window.EventSource!=='function')return ()=>{};
@@ -6974,13 +7133,14 @@ document.addEventListener("click", (e) => {
         if(!session||session.until<=Date.now()+30000){
           const next=await authorize();
           if(stopped||current!==epoch)return;
-          if(next?.success!==true||next.role!==role||next.apiBase!==origin||next.seasonId!==season||
+          if(next?.success!==true||(next.chatAuthority==='pocketbase-v3'?next.role!=='client':next.role!==role)||next.apiBase!==origin||next.seasonId!==season||
              next.expiresIn!==900||typeof next.token!=='string'||!next.token||/\s/.test(next.token)||
-             (role!=='seller'&&!/^[a-z0-9]{15}$/.test(next.orderRecordId)))throw Error('realtime unavailable');
-          session={token:next.token,id:next.orderRecordId,until:Date.now()+840000,fastText:next.fastText===true};
+             (role!=='seller'&&!/^[a-z0-9]{15}$/.test(next.chatAuthority==='pocketbase-v3'?next.threadRecordId:next.orderRecordId)))throw Error('realtime unavailable');
+          const native=next.chatAuthority==='pocketbase-v3';
+          session={token:next.token,id:native?next.threadRecordId:next.orderRecordId,until:native?next.until:Date.now()+840000,fastText:!native&&next.fastText===true,native,birth:next.orderBirth,orderId:next.orderId,modeEpoch:next.epoch};
         }
         if(stopped||current!==epoch||connectionHidden()||connectionOffline())return;
-        const topics=role==='seller'?['flower_orders/*','flower_messages/*']:
+        const topics=session.native?['flower_chat3_threads/'+session.id]:role==='seller'?['flower_orders/*','flower_messages/*']:
           ['flower_orders/'+session.id,...(role==='chat'?['flower_messages/*']:[])];
         const stream=new window.EventSource(origin+'/api/realtime');
         source=stream;
@@ -7003,6 +7163,7 @@ document.addEventListener("click", (e) => {
           if(stopped||current!==epoch||!ready)return;
           try{
             const value=JSON.parse(raw),record=value.record;
+            if(session.native){if(!['create','update','delete'].includes(value.action)||record?.id!==session.id||record.season_id!==season||record.order_id!==session.orderId||record.birth!==session.birth||record.epoch!==session.modeEpoch)return;onEvent('native-thread',value);return;}
             const isOrder=topic.startsWith('flower_orders/');
             if(!['create','update','delete'].includes(value.action)||!record||
                (isOrder?record.season_id:record.payload?.seasonId)!==season)return;
@@ -7057,7 +7218,7 @@ document.addEventListener("click", (e) => {
       window.removeEventListener?.('offline',resumeConnection);
     };
     // A non-secret handle for the current confirmed state stream; never expose its token.
-    stop.stateScope=()=>!stopped&&ready&&role==='state'&&session?.until>Date.now()
+    stop.stateScope=()=>!stopped&&ready&&role==='state'&&!session?.native&&session?.until>Date.now()
       ?{epoch,recordId:session.id}:null;
     async function fastRequest(path,orderId,body) {
       if(stopped||!session?.fastText||session.until<=Date.now()||role==='state'||
@@ -7093,7 +7254,7 @@ document.addEventListener("click", (e) => {
     // SSE has no replay cursor. Recover the recent scoped texts on reopening,
     // including texts that have already been archived.
     stop.readScopedOrder=async orderId=>{
-      if(stopped||role!=='chat'||!ready||!session||connectionHidden()||connectionOffline()||session.until<=Date.now())return null;
+      if(stopped||role!=='chat'||!ready||!session||session.native||connectionHidden()||connectionOffline()||session.until<=Date.now())return null;
       const current=session,controller=new AbortController();
       const timeout=setTimeout(()=>controller.abort(),2500);
       try{
@@ -7107,7 +7268,7 @@ document.addEventListener("click", (e) => {
       }catch{return null;}finally{clearTimeout(timeout);}
     };
     stop.recentTexts=async orderId=>{
-      if(stopped||role!=='chat'||!ready||!session||session.until<=Date.now()||
+      if(stopped||role!=='chat'||!ready||!session||session.native||session.until<=Date.now()||
          !/^(?:#27\d{3,9}|F-\d{4}-\d{6,9})$/.test(orderId))return [];
       const current=session,controller=new AbortController();
       const timeout=setTimeout(()=>controller.abort(),2500);
@@ -7211,7 +7372,7 @@ document.addEventListener("click", (e) => {
     paintChatSummary();
   }
   function summaryView(order){
-    if(order.syncState==='unavailable')return order;
+    if(api.nativeAuthority()||order.syncState==='unavailable')return order;
     const state=chatFacts(order);
     if(!state.readAt&&!state.readIds.size&&!state.rows.size)return order;
     const baseAt=time(order.lastAt),events=new Set(),rows=[...state.rows.values()];
@@ -7265,6 +7426,7 @@ document.addEventListener("click", (e) => {
     }
   }
   function rememberRead(order){
+    if(api.nativeAuthority())return; // Native watermark is advanced only by explicit displayed-message receipt.
     const state=chatFacts(order),summary=summaryView(order);
     state.readAt=Math.max(state.readAt,time(summary.lastAt));
     for(const row of state.rows.values())row.locallyRead=true;
@@ -7525,7 +7687,7 @@ document.addEventListener("click", (e) => {
       payload:message,read_by_client:message.readByClient===true,read_by_seller:message.readBySeller===true}};
   }
   function pullPendingRealtimeText(current,reopen=false){
-    if(session!==current||!current.active||current.warning)return;
+    if(api.nativeAuthority()||session!==current||!current.active||current.warning)return;
     const id=current.access.orderId,watch=realtimeWatches.get(id);
     if(!watch?.ready||watch.role!=='chat'||watch.access.chatToken!==current.access.chatToken)return;
     const recent=reopen&&typeof watch.stop.recentTexts==='function';
@@ -7589,6 +7751,11 @@ document.addEventListener("click", (e) => {
         authorize:()=>api.post('realtime_session',{...entry.access,mode:entry.role},{timeoutMs:35000}),
         onEvent:(kind,event)=>{
           if(realtimeWatches.get(id)!==watch)return;
+          if(kind==='native-thread'){
+            const owner=getOrder(id),record=event.record,snapshot=record.facts;
+            if(owner?.chatToken===entry.access.chatToken&&owner.createdAt===record.birth&&snapshot?.orderId===id&&snapshot.createdAt===record.birth&&record.closed===false){try{applyRealtimeSnapshot(owner,entry.access,snapshot);}catch{}}
+            if(session?.access.orderId===id&&session.active&&!session.warning)realtimeSignal(id);else summarySignal(id);return;
+          }
           if(kind==='order'){
             const unchanged=sameRealtimeOrder(id,event);
             const order=getOrder(id);
@@ -7701,7 +7868,7 @@ document.addEventListener("click", (e) => {
     try {
       const cached=cachedChats.get(access.orderId)||JSON.parse(localStorage.getItem(historyCacheKey(access.orderId))||'null');
       if (!cached || cached.orderId!==access.orderId || cached.seasonId!==api.seasonId ||
-          cached.chatToken!==access.chatToken || typeof cached.active!=='boolean') return null;
+          cached.chatToken!==access.chatToken || typeof cached.active!=='boolean'||(api.nativeAuthority()&&(cached.chatAuthority!=='pocketbase-v3'||!cached.chatEpoch||(api.nativeEpoch(access)&&cached.chatEpoch!==api.nativeEpoch(access))))) return null;
       validatedChatRows(cached.messages,access);
       cachedChats.set(access.orderId,cached);
       return cached;
@@ -7713,7 +7880,7 @@ document.addEventListener("click", (e) => {
   }
   function historyPayload(access,cached=readCachedChat(access)) {
     const base=historyCursor(cached);
-    return {base,body:base?{...access,afterMessageId:base}:access};
+    return {base,body:base?{...access,afterMessageId:base,...(cached?.chatEpoch?{chatEpoch:cached.chatEpoch}:{})}:access};
   }
   function healthyChatWatch(access) {
     const watch=realtimeWatches.get(access.orderId);
@@ -7747,7 +7914,7 @@ document.addEventListener("click", (e) => {
       if(next!==null&&(cursor===null||cursor===result._historyBase||cursor===next||
          (result._serverRows||result.messages).some(row=>row.messageId===cursor)))cursor=next;
     }
-    const cached={...access,seasonId:api.seasonId,active,cursor,
+    const cached={...access,seasonId:api.seasonId,active,cursor,chatAuthority:api.nativeAuthority()?'pocketbase-v3':'legacy',chatEpoch:api.nativeAuthority()?(result.epoch||previous?.chatEpoch||api.nativeEpoch(access)):'',
       messages:active&&window.FlowerPocketBase
         ?window.FlowerPocketBase.mergeMessages(previous?.active?previous.messages:[],rows):rows};
     cachedChats.set(access.orderId,cached);
@@ -8879,7 +9046,10 @@ document.addEventListener("click", (e) => {
         (current.paymentReplyEvent?message.eventId===current.paymentReplyEvent:message.messageId.startsWith('start_'))));
     }
     const waiting=preview||current.initialWaiting===true;
-    if(!waiting&&session===current&&current.active&&!current.warning&&!document.hidden)rememberDisplayedMessages(current,rows);
+    if(!waiting&&session===current&&current.active&&!current.warning&&!document.hidden){
+      if(api.nativeAuthority())current.displayedNativeMessageId=rows.filter(row=>!row.provisional&&Number.isSafeInteger(row.seq)&&row.orderBirth===getOrder(current.access.orderId)?.createdAt).at(-1)?.messageId||'';
+      rememberDisplayedMessages(current,rows);
+    }
     {
       for(const pending of readPendingChats(current.access.orderId)){
         if(pending.invalid)continue;
@@ -8950,21 +9120,32 @@ document.addEventListener("click", (e) => {
   }
   async function markChatRead(current) {
     if(session!==current||!current.active||current.initialWaiting||!current.unread||document.hidden||current.markingRead)return;
+    if(api.nativeAuthority()&&!current.displayedNativeMessageId)return;
     current.markingRead=true;
     const owner=getOrder(current.access.orderId);
-    if(owner)rememberRead(owner);
+    if(owner&&!api.nativeAuthority())rememberRead(owner);
     try {
-      const read=assertSuccess(await api.post('chat_read',current.access));
+      const read=assertSuccess(await api.post('chat_read',{...current.access,...(api.nativeAuthority()?{throughMessageId:current.displayedNativeMessageId}:{})}));
       if(read.orderId!==current.access.orderId)throw new Error('Не подтверждено чтение.');
-      current.unread=0;
+      current.unread=api.nativeAuthority()?Math.max(0,Number(read.unread)||0):0;
       const latest=getOrder(current.access.orderId),through=time(read.clientReadAt);
+      if(api.nativeAuthority()){
+        if(latest?.chatToken===current.access.chatToken&&latest.createdAt===read.orderCreatedAt){
+          const state=chatFacts(latest);state.serverReadAt=Math.max(state.serverReadAt,through||0);persistChatRead(latest.orderId,state);
+          // Do not suppress a newer realtime summary using a late receipt.
+          if(time(latest.lastAt)<=time(read.lastAt))try{replaceOnlineSavedOrders(savedOrders.map(order=>order===latest?{...order,unread:current.unread,unreadTechnical:read.unreadTechnical===true,unreadEvents:read.unreadEvents||[]}:order));}catch{}
+          else current.unread=Math.max(current.unread,Number(latest.unread)||0);
+          if(current.unread)realtimeSignal(latest.orderId);
+        }
+        return;
+      }
       if(latest?.chatToken===current.access.chatToken&&through){
         const state=chatFacts(latest);
         state.serverReadAt=Math.max(state.serverReadAt,through);
         state.readAt=Math.max(state.readAt,state.serverReadAt);
         persistChatRead(latest.orderId,state);
         const newer=[...state.rows.values()].some(row=>row.sender!=='client'&&time(row.createdAt)>through&&!row.readByClient);
-        if(!newer&&time(latest.lastIncomingAt??latest.lastAt)<=through){
+        if(!current.unread&&!newer&&time(latest.lastIncomingAt??latest.lastAt)<=through){
           try{replaceOnlineSavedOrders(savedOrders.map(order=>order===latest?{...order,unread:0,unreadTechnical:false}:order));}catch{}
         }else current.unread=1;
       }else if(typeof read.clientReadAt!=='string')void refreshSummaries(new Set([current.access.orderId])); // old server compatibility
@@ -9280,7 +9461,7 @@ document.addEventListener("click", (e) => {
       current.inFlightMessageId=pending.clientMessageId;current.pendingAt=new Date().toISOString();
       if(session===current&&renderedId!==pending.clientMessageId)renderHistory(current,current.initialHistory||[]);
       const watch=realtimeWatches.get(id);
-      if(!pending.attachment&&current.active&&watch?.role==='chat'&&
+      if(!api.nativeAuthority()&&!pending.attachment&&current.active&&watch?.role==='chat'&&
          watch.access.chatToken===current.access.chatToken&&watch.stop.sendText){
         const fast=await watch.stop.sendText(id,pending.clientMessageId,pending.text);
         const message=fast?.message;
@@ -9471,14 +9652,16 @@ document.addEventListener("click", (e) => {
       }
     }
   });
+  let legacyFallbackTick=0;
   setInterval(()=>{
+    if(!api.nativeAuthority()&&++legacyFallbackTick%2!==0)return;
     if(document.hidden||Date.now()<summaryFallbackAfter)return;
     const ids=new Set(savedOrders.filter(order=>{
       const watch=realtimeWatches.get(order.orderId),active=session?.access.orderId===order.orderId&&!session.warning;
       return (!watch?.ready&&!active)||(watch?.ready&&watch.summaryKnown===false&&(!active||watch.synced));
     }).map(order=>order.orderId));
     if(ids.size)void refreshSummaries(ids);
-  },30000);
+  },15000);
   function openNotificationChat(){
     const url=new URL(window.location.href);
     const orderId=url.searchParams.get('chat');

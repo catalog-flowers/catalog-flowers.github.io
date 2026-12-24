@@ -851,7 +851,8 @@ function flowerPhotoFallback(img, original, placeholder) {
   }
   // Season Reset 3.0: the storage generation is immutable for a loaded page.
   // A new server generation opens a new namespace; old pending orders and chats remain archived locally.
-  const checkoutMarker='flowerOnlineCheckoutGenerationV1:'+seasonId, checkoutNotice=checkoutMarker+':notice';
+  const checkoutMarker='flowerOnlineCheckoutGenerationV1:'+seasonId;
+  try{sessionStorage.removeItem(checkoutMarker+':notice');}catch{}
   const checkoutPattern=/^reset3-[0-9]{13}-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   const normalizeCheckoutGeneration=value=>value===undefined||value===''?'':typeof value==='string'&&checkoutPattern.test(value)?value:null;
   function storedCheckoutGeneration(){try{return normalizeCheckoutGeneration(localStorage.getItem(checkoutMarker)??'')??'';}catch{return '';}}
@@ -1020,7 +1021,7 @@ function flowerPhotoFallback(img, original, placeholder) {
   window.addEventListener('focus',()=>refreshClientWindow());
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshClientWindow();});
   refreshClientWindow(false);windowReady=true;
-  function seasonUpdated(){return failure('Сезон обновлён. Прежняя отправка не будет повторена. Корзина сохранена. Откройте каталог заново.','SEASON_UPDATED');}
+  function seasonUpdated(){return failure('Прежняя отправка не будет повторена. Корзина сохранена. Откройте каталог заново.','SEASON_UPDATED');}
   function newerCheckoutGeneration(next,previous){
     return !!next&&next!==previous&&(!previous||Number(next.slice(7,20))>Number(previous.slice(7,20)));
   }
@@ -1036,7 +1037,6 @@ function flowerPhotoFallback(img, original, placeholder) {
       }
       if(storedCheckoutGeneration()!==next)localStorage.setItem(checkoutMarker,next);
       if(storedCheckoutGeneration()!==next)return;
-      try{sessionStorage.setItem(checkoutNotice,next);}catch{}
       window.location.reload();
     }catch{} // Without durable storage never accept the stale generation or reload in a loop.
   }
@@ -1054,7 +1054,6 @@ function flowerPhotoFallback(img, original, placeholder) {
   }
   function rememberRejectedCheckout(){try{localStorage.setItem(rejectedCheckoutKey,'1');}catch{}}
   function checkoutRejected(){try{return localStorage.getItem(rejectedCheckoutKey)==='1';}catch{return false;}}
-  function takeCheckoutGenerationNotice(){try{if(pageCheckoutGeneration&&sessionStorage.getItem(checkoutNotice)===pageCheckoutGeneration){sessionStorage.removeItem(checkoutNotice);return true;}}catch{}return false;}
   window.addEventListener('storage',event=>{
     if(event.key!==checkoutMarker)return;
     const next=normalizeCheckoutGeneration(event.newValue??'');
@@ -1611,7 +1610,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     return order.statusLabel || '';
   }
   window.FlowerOrders=Object.freeze({isOnline:!!endpoint,source,ordersSource,seasonId,getConfig,post,lookup,requestId,
-    orderPayload,mergeOrder,reconcileSummaries,proof,proofs,isOrderId,normalizeOrderId,isToken,statusText,receivingCity,isTemporaryReadFailure,nativeAuthority,nativeEpoch,prewarmChatAccess,checkoutGeneration,checkoutScopedKey,takeCheckoutGenerationNotice,clientCacheRetired,clientChatClosed,rememberAttachmentCacheName,assertClientCacheActive});
+    orderPayload,mergeOrder,reconcileSummaries,proof,proofs,isOrderId,normalizeOrderId,isToken,statusText,receivingCity,isTemporaryReadFailure,nativeAuthority,nativeEpoch,prewarmChatAccess,checkoutGeneration,checkoutScopedKey,clientCacheRetired,clientChatClosed,rememberAttachmentCacheName,assertClientCacheActive});
 })();
 ;
 
@@ -4828,8 +4827,8 @@ document.body.appendChild(blocker);
         // Do not delete the old ambiguous receipt, change its ID, or create a new order automatically.
         foundClient=null;clientOrders=[];setCheckoutIdentityFieldsVisible(true);
         btn.textContent='Создать заказ';
-        if(orderSubmitError){orderSubmitError.textContent='Сезон обновлён. Прежняя отправка не повторяется. Корзина сохранена. Откройте каталог заново.';orderSubmitError.hidden=false;}
-        showToast('Сезон обновлён. Откройте каталог заново.');return;
+        if(orderSubmitError){orderSubmitError.textContent='Прежняя отправка не повторяется. Корзина сохранена. Откройте каталог заново.';orderSubmitError.hidden=false;}
+        showToast('Откройте каталог заново.');return;
       }
       if (err?.code === "ORDER_NOT_WRITTEN") {
         clearClientRequestId(clientRequestId);
@@ -5037,7 +5036,7 @@ ${city ? `<div class="client-row">
       } else showToast(err.message);
       return;
     }
-    const message = safeCode === "SEASON_UPDATED" ? "Сезон обновлён. Корзина сохранена. Откройте каталог заново."
+    const message = safeCode === "SEASON_UPDATED" ? "Корзина сохранена. Откройте каталог заново."
       : safeCode === "CLIENT_LOOKUP_VERSION_MISMATCH"
       ? "Сервер каталога не обновлён. Заказ не отправлен."
       : safeCode === "LOOKUP_PHONE_CHANGED"
@@ -6775,8 +6774,7 @@ loadCatalogData()
     const finishPreparation = () => {
       window.BotanicalPerf?.mark("overlayClosedMs", performance.now());
       loadingScreen?.remove();
-      if(ONLINE_ORDERS&&window.FlowerOrders.takeCheckoutGenerationNotice())showToast('Сезон обновлён. Корзина сохранена; прежние отправки оставлены в архиве.');
-      resumePendingFlowerOrder(true);
+            resumePendingFlowerOrder(true);
       if (!loadingScreen) warmRemainingProductImages();
       // A startup event may already have applied fresh data while the overlay was visible.
       if (initialCatalogLoadSource === "fresh-cache" && !catalogLastSuccessfulRefreshAt) {

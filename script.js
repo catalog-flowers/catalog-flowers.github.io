@@ -921,34 +921,98 @@ function flowerPhotoFallback(img, original, placeholder) {
     if(old?.epoch===cache.epoch&&old.orderBirth===cache.orderBirth&&old.sourceVersion>cache.sourceVersion&&old.until>Date.now()+30000)return old;
     nativeGrants.set(nativeKey(p),cache);return cache;
   }
+  // Foreground chat uses the already-in-flight proof whenever possible. A pending batch can promote one proof without duplicating it.
   let grantBatch=[],grantBatchTimer=null;
+  const grantWork=new Map(), foregroundGrants=new Map();
+  const slowBulkMinimum=4, foregroundGraceMs=350;
+  function sheetSingleGrant(p){
+    return sheetPost('chat3_session',{orderId:p.orderId,chatToken:p.chatToken},{timeoutMs:35000});
+  }
   function scheduledGrant(p){
     return new Promise((resolve,reject)=>{
-      grantBatch.push({p,resolve,reject});
+      const entry={p,key:nativeKey(p),resolve,reject,bulkSize:0,winner:null};
+      grantWork.set(entry.key,entry);
+      grantBatch.push(entry);
       if(grantBatchTimer===null)grantBatchTimer=setTimeout(flushGrantBatch,0);
     });
+  }
+  function clearGrantWork(entry){
+    if(grantWork.get(entry.key)===entry)grantWork.delete(entry.key);
+  }
+  async function fulfillSingleGrant(entry){
+    try{entry.resolve(checkedGrant(await sheetSingleGrant(entry.p),entry.p));}
+    catch(error){entry.reject(error);}finally{clearGrantWork(entry);}
   }
   async function flushGrantBatch(){
     grantBatchTimer=null;const batch=grantBatch.splice(0,10);
     if(grantBatch.length)grantBatchTimer=setTimeout(flushGrantBatch,0);
-    if(batch.length===1){const {p,resolve,reject}=batch[0];try{resolve(checkedGrant(await sheetPost('chat3_session',{orderId:p.orderId,chatToken:p.chatToken},{timeoutMs:35000}),p));}catch(error){reject(error);}return;}
+    if(!batch.length)return;
+    if(batch.length===1){await fulfillSingleGrant(batch[0]);return;}
+    for(const entry of batch)entry.bulkSize=batch.length;
     try{
       const response=await sheetPost('chat3_sessions',{orders:batch.map(({p})=>({orderId:p.orderId,chatToken:p.chatToken}))},{timeoutMs:35000});
       if(response?.success!==true||response.seasonId!==seasonId||!Array.isArray(response.sessions)||!Array.isArray(response.summaryFailures))throw nativeError();
-      for(const {p,resolve,reject} of batch){try{
+      for(const entry of batch){try{
+        const {p,resolve}=entry;
+        // A validated foreground receipt already satisfied the shared proof. Do not cache the older bulk response.
+        if(entry.winner){resolve(entry.winner);continue;}
         const matched=response.sessions.filter(g=>g.orderId===p.orderId),errors=response.summaryFailures.filter(e=>e.orderId===p.orderId);
         if(matched.length!==1||errors.length)throw nativeError(errors.length===1?errors[0].code:'CHAT3_UNAVAILABLE');
         resolve(checkedGrant(matched[0],p));
-      }catch(error){reject(error);}}
+      }catch(error){entry.reject(error);}}
     }catch(error){for(const {reject} of batch)reject(error);}
+    finally{for(const entry of batch)clearGrantWork(entry);}
   }
-  async function nativeGrant(p,force=false){
+  function prioritizeSlowBulk(p,key,waiting,entry){
+    // This bounded escape hatch is only for an actual send waiting on a large, already-dispatched bulk request.
+    // If bulk finishes promptly, don't send any extra request. The message itself is never retried here.
+    let settled=false,started=false,bulkFailed=false,foregroundFailed=false,foregroundError;
+    const task=new Promise((resolve,reject)=>{
+      const timer=setTimeout(async()=>{
+        if(settled||document.hidden||navigator.onLine===false)return;
+        started=true;
+        try{
+          const response=await sheetSingleGrant(p);
+          if(settled)return;
+          const grant=checkedGrant(response,p);
+          entry.winner=grant;
+          entry.resolve(grant); // Also release history / realtime waiters for this exact access proof.
+          settled=true;resolve(grant);
+        }catch(error){
+          foregroundFailed=true;foregroundError=error;
+          if(!settled&&bulkFailed){settled=true;reject(error);}
+        }
+      },foregroundGraceMs);
+      void waiting.then(grant=>{
+        if(!settled){settled=true;clearTimeout(timer);resolve(grant);}
+      },error=>{
+        bulkFailed=true;
+        if(!settled&&(!started||foregroundFailed)){settled=true;clearTimeout(timer);reject(foregroundFailed?foregroundError:error);}
+      });
+    }).finally(()=>{if(foregroundGrants.get(key)===task)foregroundGrants.delete(key);});
+    foregroundGrants.set(key,task);return task;
+  }
+  async function nativeGrant(p,force=false,priority=''){
     if(!isOrderId(p?.orderId)||!isToken(p?.chatToken))throw nativeError('CHAT_ACCESS_DENIED');
     const key=nativeKey(p),cached=nativeGrants.get(key);
     if(!force&&cached?.until>Date.now()+30000)return cached;
-    if(nativeInflight.has(key))return nativeInflight.get(key);
-    const task=force?sheetPost('chat3_session',{orderId:p.orderId,chatToken:p.chatToken},{timeoutMs:35000}).then(g=>checkedGrant(g,p)):scheduledGrant(p);
+    if(foregroundGrants.has(key))return foregroundGrants.get(key);
+    const waiting=nativeInflight.get(key);
+    if(waiting){
+      if(!force&&priority){
+        const entry=grantWork.get(key),queued=entry?grantBatch.indexOf(entry):-1;
+        if(queued!==-1){grantBatch.splice(queued,1);void fulfillSingleGrant(entry);}
+        else if(priority==='send'&&entry?.bulkSize>=slowBulkMinimum)return prioritizeSlowBulk(p,key,waiting,entry);
+      }
+      return waiting;
+    }
+    const task=force||priority?sheetSingleGrant(p).then(g=>checkedGrant(g,p)):scheduledGrant(p);
     nativeInflight.set(key,task);try{return await task;}finally{if(nativeInflight.get(key)===task)nativeInflight.delete(key);}
+  }
+  async function prewarmChatAccess(p,stillOpen=()=>true){
+    if(document.hidden||navigator.onLine===false||!stillOpen())return;
+    if(chatAuthority===null)await getConfig();
+    if(nativeAuthority()&&!document.hidden&&navigator.onLine!==false&&stillOpen())await nativeGrant(p,false,'open');
   }
   async function nativeCall(path,grant,payload){
     if(!['history','send','read','attachment','summaries'].includes(path))throw nativeError();
@@ -1002,7 +1066,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     return {...first,...result,messagesMode:mode,messages:rows,historyCursor:tail,more:false,
       ...(first?.message?{message:first.message,duplicate:first.duplicate}:{})};
   }
-  async function nativePost(action,p){
+  async function nativePost(action,p,options){
     if(action==='chat_summaries'){
       const orders=(p.orders||[]).slice(0,10),summaries=[],summaryFailures=[];
       await Promise.all(orders.map(async proof=>{
@@ -1038,7 +1102,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     }
     if(action==='chat_attachment')return nativeRequest('attachment',p,{attachmentId:p.attachmentId});
     if(action==='chat_send'){
-      const grant=await nativeGrant(p);
+      const grant=await nativeGrant(p,false,options?.foreground===true?'send':'');
       const body={clientMessageId:p.clientMessageId,text:p.text,...(p.attachment?{attachment:p.attachment}:{}),
         ...(p.chatEpoch===grant.epoch&&p.afterMessageId?{afterMessageId:p.afterMessageId}:{})};
       let result;
@@ -1051,12 +1115,12 @@ function flowerPhotoFallback(img, original, placeholder) {
   async function post(action,payload,options={}){
     if(nativeActions.has(action)){
       if(chatAuthority===null)await getConfig();
-      if(nativeAuthority())return nativePost(action,payload);
+      if(nativeAuthority())return nativePost(action,payload,options);
     }
     const result=await sheetPost(action,payload,options);
     if(nativeActions.has(action)&&result?.success===false&&result.code==='CHAT3_CLIENT_REQUIRED'){
       await getConfig({fresh:true});
-      if(nativeAuthority())return nativePost(action,payload);
+      if(nativeAuthority())return nativePost(action,payload,options);
     }
     return result;
   }
@@ -1299,7 +1363,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     return order.statusLabel || '';
   }
   window.FlowerOrders=Object.freeze({isOnline:!!endpoint,source,ordersSource,seasonId,getConfig,post,lookup,requestId,
-    orderPayload,mergeOrder,reconcileSummaries,proof,proofs,isOrderId,normalizeOrderId,isToken,statusText,receivingCity,isTemporaryReadFailure,nativeAuthority,nativeEpoch});
+    orderPayload,mergeOrder,reconcileSummaries,proof,proofs,isOrderId,normalizeOrderId,isToken,statusText,receivingCity,isTemporaryReadFailure,nativeAuthority,nativeEpoch,prewarmChatAccess});
 })();
 ;
 
@@ -8468,6 +8532,7 @@ document.addEventListener("click", (e) => {
       configureComposer(current);
       return;
     }
+    if(!receiptPending)void api.prewarmChatAccess(access,()=>session===current&&visible(chatModal)).catch(()=>{});
     pullPendingRealtimeText(current,cacheReady);
     if(cacheReady||waitForRealtime){
       // Cached conversation is usable while SSE connects. Its ready event
@@ -8682,6 +8747,7 @@ document.addEventListener("click", (e) => {
     if(!current||current.warning||!current.startChoice||current.detailsPending)return;
     current.startChoice=false;
     configureComposer(current);
+    void api.prewarmChatAccess(current.access,()=>session===current&&visible(chatModal)).catch(()=>{});
     void loadChat(current,'chat_history');
     input.focus();
   });
@@ -9485,7 +9551,7 @@ document.addEventListener("click", (e) => {
         }
       }
       const {base,body}=historyPayload(current.access);
-      const result=belongs({...await api.post('chat_send',{...wirePending,...body}),_historyBase:base},current.access);
+      const result=belongs({...await api.post('chat_send',{...wirePending,...body},{foreground:session===current&&!document.hidden&&(manual||renderedId===pending.clientMessageId)}),_historyBase:base},current.access);
       if(current.sendAttempt!==attempt)return;
       if (result.message?.orderId!==current.access.orderId||result.message.clientMessageId!==pending.clientMessageId)
         throw new Error('Не получено подтверждение отправки.');

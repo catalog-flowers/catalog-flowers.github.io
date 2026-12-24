@@ -849,6 +849,63 @@ function flowerPhotoFallback(img, original, placeholder) {
   function failure(message, code = 'FLOWER_ORDER_API') {
     return Object.assign(new Error(message), {code});
   }
+  // Season Reset 3.0: the storage generation is immutable for a loaded page.
+  // A new server generation opens a new namespace; old pending orders and chats remain archived locally.
+  const checkoutMarker='flowerOnlineCheckoutGenerationV1:'+seasonId, checkoutNotice=checkoutMarker+':notice';
+  const checkoutPattern=/^reset3-[0-9]{13}-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const normalizeCheckoutGeneration=value=>value===undefined||value===''?'':typeof value==='string'&&checkoutPattern.test(value)?value:null;
+  function storedCheckoutGeneration(){try{return normalizeCheckoutGeneration(localStorage.getItem(checkoutMarker)??'')??'';}catch{return '';}}
+  const pageCheckoutGeneration=storedCheckoutGeneration();
+  const checkoutGeneration=()=>pageCheckoutGeneration;
+  const checkoutScopedKey=key=>pageCheckoutGeneration?key+':checkout:'+pageCheckoutGeneration:key;
+  const rejectedCheckoutKey=checkoutScopedKey(checkoutMarker+':rejected');
+  let checkoutReloadPending=false;
+  function seasonUpdated(){return failure('Сезон обновлён. Прежняя отправка не будет повторена. Корзина сохранена. Откройте каталог заново.','SEASON_UPDATED');}
+  function newerCheckoutGeneration(next,previous){
+    return !!next&&next!==previous&&(!previous||Number(next.slice(7,20))>Number(previous.slice(7,20)));
+  }
+  function reloadForCheckoutGeneration(next){
+    if(checkoutReloadPending)return;
+    checkoutReloadPending=true;
+    if(!newerCheckoutGeneration(next,pageCheckoutGeneration))return; // Fail closed on a rollback, ambiguity or missing generation.
+    try{
+      const known=storedCheckoutGeneration();
+      if(known&&known!==next&&!newerCheckoutGeneration(next,known)){
+        if(!newerCheckoutGeneration(known,pageCheckoutGeneration))return;
+        next=known;
+      }
+      if(storedCheckoutGeneration()!==next)localStorage.setItem(checkoutMarker,next);
+      if(storedCheckoutGeneration()!==next)return;
+      try{sessionStorage.setItem(checkoutNotice,next);}catch{}
+      window.location.reload();
+    }catch{} // Without durable storage never accept the stale generation or reload in a loop.
+  }
+  function assertCheckoutScope(){
+    const known=storedCheckoutGeneration();
+    if(newerCheckoutGeneration(known,pageCheckoutGeneration))reloadForCheckoutGeneration(known);
+    if(checkoutReloadPending)throw seasonUpdated();
+  }
+  function verifyServerCheckoutGeneration(value){
+    const received=normalizeCheckoutGeneration(value);
+    if(received===null)throw failure('Не удалось проверить поколение оформления.','ORDERS_CONFIG_UNAVAILABLE');
+    assertCheckoutScope();
+    if(received!==pageCheckoutGeneration){reloadForCheckoutGeneration(received);throw seasonUpdated();}
+    return received;
+  }
+  function rememberRejectedCheckout(){try{localStorage.setItem(rejectedCheckoutKey,'1');}catch{}}
+  function checkoutRejected(){try{return localStorage.getItem(rejectedCheckoutKey)==='1';}catch{return false;}}
+  function takeCheckoutGenerationNotice(){try{if(pageCheckoutGeneration&&sessionStorage.getItem(checkoutNotice)===pageCheckoutGeneration){sessionStorage.removeItem(checkoutNotice);return true;}}catch{}return false;}
+  window.addEventListener('storage',event=>{
+    if(event.key!==checkoutMarker)return;
+    const next=normalizeCheckoutGeneration(event.newValue??'');
+    if(next&&newerCheckoutGeneration(next,pageCheckoutGeneration))reloadForCheckoutGeneration(next);
+  });
+  async function rejectStaleCheckout(){
+    rememberRejectedCheckout();
+    // This GET is performed only after a stale checkout response, never a polling loop.
+    try{await getConfig({fresh:true});}catch{}
+    checkoutReloadPending=true;throw seasonUpdated();
+  }
   function isTemporaryReadFailure(error) {
     return temporaryReadCodes.has(typeof error==='string'?error:error?.code);
   }
@@ -881,6 +938,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     }
   }
   async function getConfig({fresh = false} = {}) {
+    assertCheckoutScope();
     if (!fresh && cachedConfig && Date.now() - configAt < 15000) return cachedConfig;
     if (configRequest) return configRequest;
     const url = serverUrl();
@@ -896,8 +954,9 @@ function flowerPhotoFallback(img, original, placeholder) {
           typeof data.chatEnabled !== 'boolean') {
         throw failure('Сервер не относится к этому сезону каталога цветов.');
       }
+      const generation=verifyServerCheckoutGeneration(data.checkoutGeneration);
       if(data.chatAuthority==='pocketbase-v3')chatAuthority='pocketbase-v3';else if(data.chatAuthority==null||data.chatAuthority==='legacy'){if(chatAuthority===null)chatAuthority='legacy';}else throw failure('Неизвестный режим чата.','CHAT3_UNAVAILABLE');
-      cachedConfig = Object.freeze({...data});
+      cachedConfig = Object.freeze({...data,checkoutGeneration:generation});
       configAt = Date.now();
       return cachedConfig;
     })();
@@ -1015,6 +1074,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     if(nativeAuthority()&&!document.hidden&&navigator.onLine!==false&&stillOpen())await nativeGrant(p,false,'open');
   }
   async function nativeCall(path,grant,payload){
+    assertCheckoutScope();
     if(!['history','send','read','attachment','summaries'].includes(path))throw nativeError();
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
     try{
@@ -1113,6 +1173,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     throw nativeError();
   }
   async function post(action,payload,options={}){
+    assertCheckoutScope();
     if(nativeActions.has(action)){
       if(chatAuthority===null)await getConfig();
       if(nativeAuthority())return nativePost(action,payload,options);
@@ -1129,26 +1190,41 @@ function flowerPhotoFallback(img, original, placeholder) {
     if (!actions.has(action)) throw failure('Неизвестное действие каталога цветов.');
     // Chat / realtime requests are authenticated and checked by Apps Script.
     // A separate public settings request must not delay every chat operation.
-    if (action === 'order_submit' || action === 'order_lookup') {
+    const scopedCheckout=action==='order_submit'||action==='order_lookup';
+    let wirePayload=payload;
+    if (scopedCheckout) {
       let config;
       try {
-        config = await getConfig();
+        config = await getConfig({fresh:checkoutRejected() || (action==='order_submit' && retry)});
+        if(checkoutRejected())throw seasonUpdated();
         if (!config.prepared) throw failure('Владелец ещё не подготовил заказы цветов.', 'ORDERS_NOT_PREPARED');
       } catch (error) {
         if (action === 'order_lookup') throw lookupFailure(error, 'CONFIG');
         throw error;
       }
+      const supplied=normalizeCheckoutGeneration(payload?.checkoutGeneration);
+      if(action==='order_submit'||payload?.checkoutGeneration!==undefined){
+        if(supplied===null||supplied!==config.checkoutGeneration)throw seasonUpdated();
+      }
+      if(action==='order_lookup'&&config.checkoutGeneration)wirePayload={...payload,checkoutGeneration:config.checkoutGeneration};
       if (action === 'order_submit') {
         if (!config.ordersEnabled && !retry) throw failure('Каталог закрыт.', 'ORDERS_PAUSED');
         if (!uuidPattern.test(String(payload?.clientRequestId || ''))) throw failure('Не удалось сохранить идентификатор отправки.');
       }
     }
     try {
+      assertCheckoutScope();
       const result = await readJson(serverUrl(), {
-        method:'POST', body:JSON.stringify({...payload, source:ordersSource, action}),
+        method:'POST', body:JSON.stringify({...wirePayload, source:ordersSource, action}),
       }, timeoutMs);
       if (result?.source !== source || result.ordersSource !== ordersSource || typeof result.success !== 'boolean') {
         throw failure('Не получено подтверждение от сервера цветов.');
+      }
+      if(scopedCheckout){
+        // Never apply a late receipt or lookup to another checkout generation.
+        if(result?.success===false&&result.code==='SEASON_UPDATED')return await rejectStaleCheckout();
+        assertCheckoutScope();
+        if(result?.success===true&&normalizeCheckoutGeneration(result.checkoutGeneration)!==pageCheckoutGeneration)return await rejectStaleCheckout();
       }
       return result;
     } catch (error) {
@@ -1232,6 +1308,8 @@ function flowerPhotoFallback(img, original, placeholder) {
     return text.replace(/^Отправка(?:\s*[•·:–—-]\s*|\s+|$)/i,'').trim();
   }
   function orderPayload(payload) {
+    const generation=normalizeCheckoutGeneration(payload.checkoutGeneration);
+    if(generation===null)throw seasonUpdated();
     const addon = payload.mode === 'addon';
     const items = normalizeItems((payload.items || []).map(item => ({
       id:String(item.id),title:String(item.title || ''),price:Number(item.price),qty:Number(item.qty)
@@ -1257,6 +1335,8 @@ function flowerPhotoFallback(img, original, placeholder) {
       if(!isOrderId(orderId)||!isToken(chatToken))throw failure('Нет подтверждённого доступа к сохранённому заказу.');
       common.customerOrderProof={orderId,chatToken};
     }
+    // Empty before 3.0: keep legacy JSON signatures byte-identical for old pending submissions.
+    if(generation)common.checkoutGeneration=generation;
     return common;
   }
   function normalizeSnapshot(order) {
@@ -1363,7 +1443,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     return order.statusLabel || '';
   }
   window.FlowerOrders=Object.freeze({isOnline:!!endpoint,source,ordersSource,seasonId,getConfig,post,lookup,requestId,
-    orderPayload,mergeOrder,reconcileSummaries,proof,proofs,isOrderId,normalizeOrderId,isToken,statusText,receivingCity,isTemporaryReadFailure,nativeAuthority,nativeEpoch,prewarmChatAccess});
+    orderPayload,mergeOrder,reconcileSummaries,proof,proofs,isOrderId,normalizeOrderId,isToken,statusText,receivingCity,isTemporaryReadFailure,nativeAuthority,nativeEpoch,prewarmChatAccess,checkoutGeneration,checkoutScopedKey,takeCheckoutGenerationNotice});
 })();
 ;
 
@@ -1509,11 +1589,11 @@ let catalogRefreshDeferredForChat = false;
 let catalogLastLoadSource = "none";
 
 const ONLINE_ORDERS = window.FlowerOrders?.isOnline === true;
-const SAVED_ORDERS_KEY = ONLINE_ORDERS ? "flowerOnlineSavedOrdersV1" : "flowerSavedOrders";
+const SAVED_ORDERS_KEY = ONLINE_ORDERS ? window.FlowerOrders.checkoutScopedKey("flowerOnlineSavedOrdersV1") : "flowerSavedOrders";
 const SAVED_ORDERS_LIMIT = 10;
-const ORDER_DRAFT_KEY = ONLINE_ORDERS ? "flowerOnlineOrderDraftV1" : "flowerOrderDraft";
-const PENDING_ORDER_REQUEST_KEY = ONLINE_ORDERS ? "flowerOnlinePendingOrderV1" : "flowerPendingOrderRequest";
-const PENDING_SHEET_KEY = ONLINE_ORDERS ? "flowerOnlinePendingSheetV1" : "flowerPendingSheet";
+const ORDER_DRAFT_KEY = ONLINE_ORDERS ? window.FlowerOrders.checkoutScopedKey("flowerOnlineOrderDraftV1") : "flowerOrderDraft";
+const PENDING_ORDER_REQUEST_KEY = ONLINE_ORDERS ? window.FlowerOrders.checkoutScopedKey("flowerOnlinePendingOrderV1") : "flowerPendingOrderRequest";
+const PENDING_SHEET_KEY = ONLINE_ORDERS ? window.FlowerOrders.checkoutScopedKey("flowerOnlinePendingSheetV1") : "flowerPendingSheet";
 const CART_REMOVALS_KEY = window.FlowerPrototype?.cartRemovalsKey || "flowerCartRemovalsV1";
 let rejectedOrderItems = [];
 const RESET_VERSIONS_KEY = "flowerAppliedResetVersionsV2";
@@ -1872,7 +1952,8 @@ function getPendingOrderPayload(pending) {
     try {
       if (!pending.id || !pending.payload ||
           getOrderRequestSignature(pending.payload) !== pending.signature) return null;
-      return window.FlowerOrders.orderPayload(pending.payload);
+      const payload=window.FlowerOrders.orderPayload(pending.payload);
+      return (payload.checkoutGeneration||'')===window.FlowerOrders.checkoutGeneration()?payload:null;
     } catch { return null; }
   }
 
@@ -2092,6 +2173,7 @@ async function sendOrderWithRecovery(orderPayload, onRecovery, retry = false) {
 function getOrderResultError(result) {
   if (result?.success === true && result.orderId) return null;
   const error = new Error(result?.error || "Сервер не вернул номер заказа");
+  if(result?.success===false&&result.code==="SEASON_UPDATED"){error.code="SEASON_UPDATED";return error;}
   if (result?.success === false && result.writeState === "not_written") {
     error.code = "ORDER_NOT_WRITTEN";
     error.serverCode = result.code;
@@ -4236,7 +4318,8 @@ async function checkFreshOrderAvailability() {
       // Приём мог быть включён владельцем уже после открытия формы.
       config = await window.FlowerOrders.getConfig({fresh:true});
     }
-  } catch {
+  } catch (cause) {
+    if(cause?.code==="SEASON_UPDATED")throw cause;
     const error = new Error("Не удалось проверить доступность оформления. Заказ не отправлен. Попробуйте ещё раз.");
     error.code = "ORDER_AVAILABILITY_UNAVAILABLE";
     throw error;
@@ -4362,6 +4445,7 @@ document.body.appendChild(blocker);
     orderPayload = pendingPayload ? {...pendingPayload} : window.FlowerOrders.orderPayload({
       name,phone,pickup:pickupText,mode:orderMode,selectedOrderId,
       chatToken:phoneAddon?undefined:selectedProof?.chatToken,phoneAddon,customerOrderProof,orderLabel,items:submittedItems,
+      checkoutGeneration:window.FlowerOrders.checkoutGeneration(),
     });
     // Для новой отправки проверяем приём до сохранения идентификатора.
     // Уже сохранённую отправку проверяем с прежним ID даже при закрытом приёме.
@@ -4567,6 +4651,13 @@ document.body.appendChild(blocker);
       btn.disabled = false;
       btn.removeAttribute("aria-busy");
 
+      if(err?.code==='SEASON_UPDATED'){
+        // Do not delete the old ambiguous receipt, change its ID, or create a new order automatically.
+        foundClient=null;clientOrders=[];setCheckoutIdentityFieldsVisible(true);
+        btn.textContent='Создать заказ';
+        if(orderSubmitError){orderSubmitError.textContent='Сезон обновлён. Прежняя отправка не повторяется. Корзина сохранена. Откройте каталог заново.';orderSubmitError.hidden=false;}
+        showToast('Сезон обновлён. Откройте каталог заново.');return;
+      }
       if (err?.code === "ORDER_NOT_WRITTEN") {
         clearClientRequestId(clientRequestId);
         foundClient = null;
@@ -4773,7 +4864,8 @@ ${city ? `<div class="client-row">
       } else showToast(err.message);
       return;
     }
-    const message = safeCode === "CLIENT_LOOKUP_VERSION_MISMATCH"
+    const message = safeCode === "SEASON_UPDATED" ? "Сезон обновлён. Корзина сохранена. Откройте каталог заново."
+      : safeCode === "CLIENT_LOOKUP_VERSION_MISMATCH"
       ? "Сервер каталога не обновлён. Заказ не отправлен."
       : safeCode === "LOOKUP_PHONE_CHANGED"
         ? "Номер изменён. Проверьте его и повторите."
@@ -6505,6 +6597,7 @@ loadCatalogData()
     const finishPreparation = () => {
       window.BotanicalPerf?.mark("overlayClosedMs", performance.now());
       loadingScreen?.remove();
+      if(ONLINE_ORDERS&&window.FlowerOrders.takeCheckoutGenerationNotice())showToast('Сезон обновлён. Корзина сохранена; прежние отправки оставлены в архиве.');
       resumePendingFlowerOrder(true);
       if (!loadingScreen) warmRemainingProductImages();
       // A startup event may already have applied fresh data while the overlay was visible.
@@ -7378,8 +7471,8 @@ document.addEventListener("click", (e) => {
   let attachmentNetwork=Promise.resolve(),attachmentViewerGeneration=0;
   const historyRequests = new Map();
   const ATTACHMENT_FILE_MAX = 1048576; // hard per-file limit, not a chat send gate
-  const historyCacheKey = orderId => 'flowerOnlineChatHistoryV1:'+api.seasonId+':'+orderId;
-  const readMessagesKey = orderId => 'flowerChatReadV1:'+api.seasonId+':'+orderId;
+  const historyCacheKey = orderId => api.checkoutScopedKey('flowerOnlineChatHistoryV1:'+api.seasonId+':'+orderId);
+  const readMessagesKey = orderId => api.checkoutScopedKey('flowerChatReadV1:'+api.seasonId+':'+orderId);
   const READ_MESSAGE_LIMIT=64;
   let summaryRequest = null, session = null, shareId = '', listSignature = '', detailSignature = '';
   let summaryFallbackFailures=0,summaryFallbackAfter=0;
@@ -7512,7 +7605,7 @@ document.addEventListener("click", (e) => {
   let realtimeTimer=null;
   // Only a scoped, confirmed PocketBase payment is allowed to outlive a page
   // reload. Keep its revision independent of the full order composition.
-  const paymentCacheKey='flower:payment-view:v1';
+  const paymentCacheKey=api.checkoutScopedKey('flower:payment-view:v1');
   function persistedPayments(){
     try{
       const data=JSON.parse(localStorage.getItem(paymentCacheKey)||'{}');
@@ -8364,7 +8457,7 @@ document.addEventListener("click", (e) => {
   }).observe(info,{attributes:true,attributeFilter:['open']});
 
   const CHAT_AUTOMATIC_ATTEMPTS=4;
-  const pendingKey=id=>'flowerOnlinePendingChatV1:'+id;
+  const pendingKey=id=>api.checkoutScopedKey('flowerOnlinePendingChatV1:'+id);
   function readPendingChats(id) {
     try {
       const value=JSON.parse(localStorage.getItem(pendingKey(id))||'null');
@@ -8566,7 +8659,7 @@ document.addEventListener("click", (e) => {
   function pushDismissalKey(current){
     const {orderId}=current.access;
     const createdAt=Date.parse(getOrder(orderId)?.createdAt||'')||0;
-    return PUSH_DISMISS_PREFIX+JSON.stringify([orderId,createdAt]);
+    return api.checkoutScopedKey(PUSH_DISMISS_PREFIX+JSON.stringify([orderId,createdAt]));
   }
   function pushInvitationDismissed(current){
     const key=pushDismissalKey(current);
@@ -8862,7 +8955,7 @@ document.addEventListener("click", (e) => {
     card.append(element('small','chat-message-time',dateTime(message.createdAt)));
     container.append(card);
   }
-  const attachmentScope=access=>JSON.stringify([api.seasonId,access.orderId,access.chatToken]);
+  const attachmentScope=access=>JSON.stringify([api.seasonId,access.orderId,access.chatToken,...(api.checkoutGeneration()?[api.checkoutGeneration()]:[])]);
   const attachmentLoadKey=(access,id,mime,size)=>attachmentScope(access)+'|'+JSON.stringify([id,mime,size]);
   // Локальный ключ: этот URL никогда не запрашивается по сети.
   const attachmentCacheKey=(id,size)=>location.origin+'/__flower_chat_attachment_cache__/'+encodeURIComponent(id)+'?size='+size;

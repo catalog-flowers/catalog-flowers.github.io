@@ -9444,7 +9444,7 @@ document.addEventListener("click", (e) => {
         if (sender==='seller') bubble.append(element('strong','chat-role-label','Продавец'));
         if(message.text) bubble.append(element('span','',message.text));
         if(message.attachment) bubble.append(renderAttachment(current,message.attachment,message.localFile));
-        bubble.append(element('small','chat-message-time',message.pendingDelivery||dateTime(message.createdAt)));
+        bubble.append(element('small','chat-message-time',message.pendingDelivery&&message.pendingDelivery!=='…'?message.pendingDelivery:dateTime(message.createdAt)));
         row.append(bubble);
       }
       messagesEl.append(row);

@@ -9635,6 +9635,11 @@ document.addEventListener("click", (e) => {
     if(intro.immediate||document.hidden||performance.now()-intro.startedAt>=STARTER_REPLY_MS)
       revealStarterReply(current,intro,false);
   }
+  function bookingChatNotice(message) {
+    if(message.sender!=='system'||message.type!=='system'||typeof message.text!=='string')return null;
+    const match=/^🗓\uFE0F? Запись (подтверждена|перенесена) на ((?:0[1-9]|[12]\d|3[01])\.(?:0[1-9]|1[0-2])\.\d{2} к (?:[01]?\d|2[0-3]):[0-5]\d)$/u.exec(message.text);
+    return match&&match[0]===message.text?{title:'🗓️ Запись '+match[1],when:match[2]}:null;
+  }
   function makeChatRow(message,current) {
     const sender=['client','seller','system'].includes(message.sender)?message.sender:'system';
     const row=element('div','chat-message '+sender);
@@ -9643,7 +9648,9 @@ document.addEventListener("click", (e) => {
     else {
       const bubble=element('div','chat-message-bubble');
       if (sender==='seller') bubble.append(element('strong','chat-role-label','Продавец'));
-      if(message.text) bubble.append(element('span',message.provisional&&message.messageId.startsWith('addon_preview_')?'chat-addon-copy':'',message.text));
+      const booking=bookingChatNotice(message);
+      if(booking)bubble.append(element('span','chat-booking-title',booking.title),element('strong','chat-booking-when',booking.when));
+      else if(message.text) bubble.append(element('span',message.provisional&&message.messageId.startsWith('addon_preview_')?'chat-addon-copy':'',message.text));
       if(message.attachment) bubble.append(renderAttachment(current,message.attachment,message.localFile));
       bubble.append(element('small','chat-message-time',message.pendingDelivery&&message.pendingDelivery!=='…'?message.pendingDelivery:dateTime(message.createdAt)));
       row.append(bubble);

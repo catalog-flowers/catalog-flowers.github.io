@@ -79,6 +79,11 @@
   />
 
 
+<style>
+/* Saved orders stay accessible after sales close. Desktop moves the button inside the header. */
+.header.season-closed > #savedOrdersBanner:not([hidden]) { pointer-events: auto; }
+</style>
+
 <link rel="preload" as="image" href="./flower/tulip-mascot.png?v=farewell1" type="image/png" fetchpriority="high">
 <link rel="preload" as="image" href="./flower/info.svg?v=2" type="image/svg+xml">
 

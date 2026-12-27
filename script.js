@@ -1607,6 +1607,10 @@ function flowerPhotoFallback(img, original, placeholder) {
   }
   function statusText(order) {
     if (order.syncState === 'unavailable') return 'ЗАКАЗ НЕДОСТУПЕН';
+    // Fulfillment is retained; display independently verified payment facts.
+    if(order.status==='issued'&&Number.isFinite(order.total)&&Number.isFinite(order.prepayment)&&Number.isFinite(order.debt)&&order.debt===Math.max(0,Math.round((order.total-order.prepayment)*100)/100)){
+      return 'ВЫДАНО · '+(order.debt===0?'ОПЛАЧЕНО':order.prepayment>0?'ДОПЛАТА '+order.debt.toLocaleString('ru-RU')+' ₽':'НЕ ОПЛАЧЕНО');
+    }
     return order.statusLabel || '';
   }
   window.FlowerOrders=Object.freeze({isOnline:!!endpoint,source,ordersSource,seasonId,getConfig,post,lookup,requestId,
@@ -6530,7 +6534,7 @@ function paintSavedOrderStatus_(order) {
   const payment = ONLINE_ORDERS && (window.flowerPaymentView_?.(order) || order);
   const unavailable = payment?.syncState === "unavailable";
   const label = unavailable ? "Заказ недоступен. Обратитесь к продавцу." :
-    "";
+    payment?.status==='issued'?window.FlowerOrders.statusText(payment):"";
   notice.classList.toggle("flower-sheet-notice", unavailable);
   notice.classList.toggle("order-chat-status", !unavailable);
   notice.dataset.status = payment?.status || "unknown";
@@ -7893,7 +7897,7 @@ document.addEventListener("click", (e) => {
     const confirmed={...facts,token:access.chatToken,createdAt:owner.createdAt,label,
       ...(stateOrderShape?{stateOrderShape}:{})};
     realtimePayments.set(id,confirmed);persistPaymentFacts(owner,confirmed);
-    if(previous.status===facts.status&&previous.statusLabel===label)return true;
+    if(previous.status===facts.status&&previous.statusLabel===label&&previous.prepayment===facts.prepayment&&previous.debt===facts.debt)return true;
     if(session?.access.orderId===id&&session.access.chatToken===access.chatToken)updateChatHeader(owner);
     if(visible($('savedOrdersModal')))renderSavedOrdersList();
     if(savedSheetMode&&lastOrderId===id&&visible(sheetModal))paintSavedOrderStatus_(owner);

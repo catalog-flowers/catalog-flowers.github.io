@@ -84,6 +84,11 @@
 .header.season-closed > #savedOrdersBanner:not([hidden]) { pointer-events: auto; }
 /* Booking system notices keep the date and time together without changing the bubble typography. */
 .chat-message.system .chat-message-bubble > .chat-booking-when { display: block; font-size: inherit; font-weight: 600; line-height: inherit; white-space: nowrap; overflow-wrap: normal; }
+/* Saved-order list: keep the full total visible; preserve the complete accessible title. */
+#savedOrdersModal .saved-order-row { min-width: 0; max-width: 100%; width: 100%; box-sizing: border-box; }
+#savedOrdersModal .saved-order-row-main { width: 100%; max-width: 100%; min-width: 0; align-self: stretch; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 10px; }
+#savedOrdersModal .saved-order-row-title { flex: 1 1 6em; min-width: 0; max-width: 100%; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; text-overflow: ellipsis; }
+#savedOrdersModal .saved-order-row-total { flex: 0 0 auto; max-width: 100%; min-width: 0; margin-inline-start: auto; white-space: normal; overflow-wrap: anywhere; text-align: right; }
 </style>
 
 <link rel="preload" as="image" href="./flower/tulip-mascot.png?v=farewell1" type="image/png" fetchpriority="high">

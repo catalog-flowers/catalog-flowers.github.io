@@ -1311,7 +1311,7 @@ function flowerPhotoFallback(img, original, placeholder) {
       // An existing chat or a retry must not replay the animation.
       const created=g.activationRequested===true&&typeof g.activationEventId==='string'&&g.activationEventId.startsWith('start_')&&
         result.messages.some(row=>row.eventId===g.activationEventId&&row.messageId===g.activationEventId+'_0'&&row.sender==='client');
-      return {...result,duplicate:!created,addonDelivered:g.addonDelivered===true,addonRequestId:g.addonRequestId};
+      return {...result,duplicate:!created,_starterEventId:created?g.activationEventId:'',addonDelivered:g.addonDelivered===true,addonRequestId:g.addonRequestId};
     }
     if(action==='chat_history'){
       const grant=await nativeGrant(p);return nativeHistory(p,p.chatEpoch===grant.epoch?p.afterMessageId||'':'',null,grant);
@@ -7644,7 +7644,9 @@ document.addEventListener("click", (e) => {
   const composer = $('orderChatComposer'), input = $('orderChatInput'), fileInput = $('orderChatFile');
   const send = $('sendOrderChatMessage'), attachButton = $('orderChatAttachButton');
   const allowedFiles = new Set(['image/jpeg','image/png','image/webp','application/pdf']);
-  const SELLER_DELAY = 6000;
+  const STARTER_REPLY_MS=3000;
+  const STARTER_CARD_GAP_MS=240;
+  const PAYMENT_DETAILS_QUESTION='Здравствуйте! Можно узнать реквизиты для оплаты?';
   const CHAT_FALLBACK_INTERVAL = 15000;
   const cachedChats = new Map(), chatOutbox = new Map();
   const attachmentLoads=new Map();
@@ -8371,8 +8373,8 @@ document.addEventListener("click", (e) => {
     forgetChatHistory(current.access);
     current.active=false;current.canCompose=false;current.historyVerified=false;current.firstChatDraft=false;current.startChoice=false;current.detailsPending=false;
     current.hasHistory=false;current.renderedChat=null;
-    current.initialWaiting=false;current.initialHistory=null;current.initialRevealToken=null;
-    current.paymentIntro=null;current.paymentReplyEvent=null;
+    clearStarterIntro(current);
+    current.initialHistory=null;
     messagesEl.replaceChildren();$('orderChatLoading').hidden=true;
     configureComposer(current);
     showChatError('Доступ к заказу не подтверждён.');
@@ -8717,6 +8719,7 @@ document.addEventListener("click", (e) => {
   function closeChat(toList=true) {
     const closing=session;
     const receiptPending=closing?.receiptPending;
+    clearStarterIntro(closing);
     closeChatPushPrompt();
     stopChatPolling();
     session=null;show(chatModal,false);
@@ -8775,6 +8778,7 @@ document.addEventListener("click", (e) => {
     closeChatPushPrompt();
     stopChatPolling();
     releaseAttachmentViews(session);
+    clearStarterIntro(session);
     const cached=readCachedChat(access);
     const cacheReady=!receiptPending&&order.chatActive===true&&chatCacheReady(access,cached);
     const verifiedCache=!receiptPending&&order.chatActive===true&&historyCursor(cached)!==null;
@@ -9036,6 +9040,7 @@ document.addEventListener("click", (e) => {
     const current=session;
     if(!current||current.warning||!current.startChoice||current.detailsPending)return;
     current.detailsPending=true;
+    showPaymentDetailsPreview(current);
     configureComposer(current);
     if(!current.loading)void loadChat(current,'chat_payment_details');
   });
@@ -9312,89 +9317,125 @@ document.addEventListener("click", (e) => {
     }
     return tile;
   }
+  // One local pacing window for a newly committed starter group, never for a
+  // restored history or for ordinary messages. The server still owns all replies.
+  function beginStarterIntro(current,mode,previewRows) {
+    const intro={mode,previewRows,priorHasHistory:current.hasHistory,phase:'typing',
+      startedAt:performance.now(),eventId:'',paymentId:'',promotions:new Map(),
+      immediate:window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches===true};
+    current.starterIntro=intro;current.initialWaiting=true;current.previewRows=previewRows;
+    renderHistory(current,previewRows,true);
+    $('orderChatLoading').hidden=true;
+    intro.timer=setTimeout(()=>{
+      if(session!==current||current.starterIntro!==intro)return;
+      intro.timer=null;
+      if(intro.eventId)revealStarterReply(current,intro);
+      else {
+        intro.phase='waiting';
+        // Same visible typing dots while the real request is pending.
+        current.renderedChat?.dots?.setAttribute('aria-label','Ожидаем ответ');
+      }
+    },STARTER_REPLY_MS);
+  }
   function showInitialPreview(current,order) {
-    if(current.initialWaiting || current.hasHistory || order.chatActive) return;
-    current.initialWaiting=true;
-    const revealToken={};
-    current.initialRevealToken=revealToken;
-    const now=new Date().toISOString();
-    const base={orderId:order.orderId,seasonId:api.seasonId,sender:'client',createdAt:now,provisional:true};
-    current.previewRows=[
+    if(current.initialWaiting||current.hasHistory||order.chatActive)return;
+    const base={orderId:order.orderId,seasonId:api.seasonId,sender:'client',createdAt:new Date().toISOString(),provisional:true};
+    beginStarterIntro(current,'explicit',[
       {...base,messageId:'preview_text',type:'text',text:flowerOrderGreetingText_(current.greetingHour)},
       {...base,messageId:'preview_order',type:'order_card',snapshot:{...order,itemCount:order.totalItems}},
-    ];
-    renderHistory(current,current.previewRows,true);
-    // Ответ и реквизиты показываются с задержкой. Управление зависит
-    // от подтверждённой активации, независимо от этой анимации.
+    ]);
     configureComposer(current);
     current.hasHistory=false;
-    $('orderChatLoading').hidden=true;
-    setTimeout(()=>{
-      if(session!==current||current.initialRevealToken!==revealToken)return;
-      current.initialWaiting=false;
-      if(current.initialHistory)renderHistory(current,current.initialHistory);
-      configureComposer(current);
+  }
+  function showPaymentDetailsPreview(current) {
+    if(current.active||current.starterIntro)return;
+    beginStarterIntro(current,'details',[{orderId:current.access.orderId,seasonId:api.seasonId,sender:'client',
+      createdAt:new Date().toISOString(),messageId:'preview_payment_question',type:'text',
+      text:PAYMENT_DETAILS_QUESTION,provisional:true,pendingDelivery:'…'}]);
+  }
+  function clearStarterIntro(current,restore=false) {
+    const intro=current?.starterIntro;
+    if(!intro)return;
+    clearTimeout(intro.timer);
+    current.starterIntro=null;current.previewRows=null;current.initialWaiting=false;
+    if(restore&&session===current){
+      const rows=current.initialHistory||[];
+      renderHistory(current,rows);
+      current.hasHistory=Boolean(rows.length||intro.priorHasHistory||current.historyVerified);
+    }
+  }
+  function paintStarterReply(current) {
+    renderHistory(current,current.initialHistory||[]);
+    configureComposer(current);
+    if(!current.initialWaiting){
       queueChatDrain(current,0);
       void markChatRead(current);
       void maybeShowChatPush(current);
-    },SELLER_DELAY);
-  }
-  function showPaymentDetailsPreview(current) {
-    if(current.active||current.initialWaiting)return;
-    const revealToken={};
-    current.initialRevealToken=revealToken;
-    current.initialWaiting=true;
-    current.paymentIntro={startedAt:performance.now(),priorHasHistory:current.hasHistory};
-    const question={orderId:current.access.orderId,seasonId:api.seasonId,sender:'client',
-      createdAt:new Date().toISOString(),messageId:'preview_payment_question',type:'text',
-      text:'Здравствуйте! Можно узнать реквизиты для оплаты?',provisional:true,pendingDelivery:'…'};
-    renderHistory(current,[question],true);
-    $('orderChatLoading').hidden=true;
-  }
-  function clearPaymentDetailsPreview(current,restore=false) {
-    const intro=current.paymentIntro;
-    if(!intro)return;
-    current.paymentIntro=null;current.paymentReplyEvent=null;
-    current.initialWaiting=false;current.initialRevealToken=null;
-    if(restore){
-      if(current.initialHistory)renderHistory(current,current.initialHistory);
-      else {
-        messagesEl.replaceChildren();
-        current.renderedChat=null;current.hasHistory=intro.priorHasHistory;
-      }
     }
   }
-  function delayPaymentDetailsReply(current,result) {
-    const intro=current.paymentIntro;
-    if(!intro)return;
-    // Do not simulate typing for a replay of an already-existing conversation.
-    if(result.duplicate!==false){clearPaymentDetailsPreview(current);return;}
-    const rows=validatedChatRows(result.messages,current.access);
-    const question=rows.find(row=>row.sender==='client'&&row.type==='text'&&row.messageId.startsWith('start_')&&
-      row.text==='Здравствуйте! Можно узнать реквизиты для оплаты?');
-    if(!question||!rows.some(row=>row.sender==='seller'&&row.eventId===question.eventId)){
-      clearPaymentDetailsPreview(current);return;
+  function revealStarterReply(current,intro,paint=true) {
+    clearTimeout(intro.timer);intro.timer=null;
+    const gap=intro.paymentId&&!intro.immediate&&!document.hidden;
+    intro.phase=gap?'card':'done';
+    current.initialWaiting=Boolean(gap);
+    if(gap)intro.timer=setTimeout(()=>{
+      if(session!==current||current.starterIntro!==intro)return;
+      intro.phase='done';current.initialWaiting=false;
+      paintStarterReply(current);
+    },STARTER_CARD_GAP_MS);
+    if(paint)paintStarterReply(current);
+  }
+  function acceptStarterReply(current,result,mode) {
+    const intro=current.starterIntro;
+    if(!intro||intro.mode!==mode||intro.eventId)return;
+    const eventId=result._starterEventId;
+    if(result.duplicate!==false||typeof eventId!=='string'||!eventId.startsWith('start_')){
+      clearStarterIntro(current);return;
     }
-    const remaining=Math.max(0,3000-(performance.now()-intro.startedAt));
-    if(!remaining){clearPaymentDetailsPreview(current);return;}
-    current.paymentReplyEvent=question.eventId;
-    const revealToken=current.initialRevealToken;
-    setTimeout(()=>{
-      if(session!==current||current.initialRevealToken!==revealToken)return;
-      clearPaymentDetailsPreview(current,true);
-      configureComposer(current);
-      void markChatRead(current);
-      void maybeShowChatPush(current);
-    },remaining);
+    const group=validatedChatRows(result.messages,current.access).filter(row=>row.eventId===eventId);
+    const buyer=group.find(row=>row.messageId===eventId+'_0'&&row.sender==='client'&&row.type==='text');
+    const thanksIndex=intro.previewRows.length;
+    const thanks=group.find(row=>row.messageId===eventId+'_'+thanksIndex&&row.sender==='seller'&&row.type==='text'&&row.text);
+    const order=thanksIndex===2?group.find(row=>row.messageId===eventId+'_1'&&row.sender==='client'&&row.type==='order_card'):null;
+    if(!buyer||buyer.text!==intro.previewRows[0].text||!thanks||(thanksIndex===2&&!order)){
+      clearStarterIntro(current);return;
+    }
+    intro.eventId=eventId;
+    intro.paymentId=group.find(row=>row.messageId===eventId+'_'+(thanksIndex+1)&&row.sender==='seller'&&row.type==='payment_card')?.messageId||'';
+    intro.promotions.set(buyer.messageId,intro.previewRows[0].messageId);
+    if(order)intro.promotions.set(order.messageId,intro.previewRows[1].messageId);
+    // A slow response paints as soon as the real messages arrive, not 3s later.
+    if(intro.immediate||document.hidden||performance.now()-intro.startedAt>=STARTER_REPLY_MS)
+      revealStarterReply(current,intro,false);
+  }
+  function makeChatRow(message,current) {
+    const sender=['client','seller','system'].includes(message.sender)?message.sender:'system';
+    const row=element('div','chat-message '+sender);
+    if (message.type==='order_card') appendOrderCard(row,message,current);
+    else if(message.type==='payment_card') appendPaymentCard(row,message,current);
+    else {
+      const bubble=element('div','chat-message-bubble');
+      if (sender==='seller') bubble.append(element('strong','chat-role-label','Продавец'));
+      if(message.text) bubble.append(element('span','',message.text));
+      if(message.attachment) bubble.append(renderAttachment(current,message.attachment,message.localFile));
+      bubble.append(element('small','chat-message-time',message.pendingDelivery&&message.pendingDelivery!=='…'?message.pendingDelivery:dateTime(message.createdAt)));
+      row.append(bubble);
+    }
+    return row;
   }
   function renderHistory(current,messages,preview=false) {
     let rows=validatedChatRows(messages,current.access);
+    const intro=current.starterIntro;
     if(!preview) {
       current.initialHistory=rows;
-      if(current.initialWaiting)rows=rows.filter(message=>!(message.sender==='seller'&&
-        (current.paymentReplyEvent?message.eventId===current.paymentReplyEvent:message.messageId.startsWith('start_'))));
+      if(intro){
+        if(!intro.eventId)rows=[...intro.previewRows,...rows];
+        else if(intro.phase==='typing')rows=rows.filter(row=>row.eventId!==intro.eventId||row.sender!=='seller');
+        else if(intro.phase==='card')rows=rows.filter(row=>row.messageId!==intro.paymentId);
+      }
     }
     const waiting=preview||current.initialWaiting===true;
+    const dotsKind=intro&&(intro.phase==='typing'||intro.phase==='waiting')?'starter':'';
     if(!waiting&&session===current&&current.active&&!current.warning&&!document.hidden){
       if(api.nativeAuthority())current.displayedNativeMessageId=rows.filter(row=>!row.provisional&&Number.isSafeInteger(row.seq)&&row.orderBirth===getOrder(current.access.orderId)?.createdAt).at(-1)?.messageId||'';
       rememberDisplayedMessages(current,rows);
@@ -9418,54 +9459,71 @@ document.addEventListener("click", (e) => {
     const keys=rows.map(row=>JSON.stringify([row.messageId,row.sender,row.type,row.text,row.createdAt,
       row.provisional,row.pendingDelivery,row.snapshot,row.attachment]));
     const previous=current.renderedChat;
-    let prefix=0;
-    if(previous&&previous.waiting===waiting&&messagesEl.children.length===previous.childCount) {
-      while(prefix<keys.length&&keys[prefix]===previous.entries[prefix]?.key)prefix++;
-      if(prefix===keys.length&&prefix===previous.entries.length)return;
-      if(waiting)prefix=0;
+    const prior=previous&&messagesEl.children.length===previous.childCount?previous:null;
+    if(prior&&prior.dotsKind===dotsKind&&keys.length===prior.entries.length&&keys.every((key,index)=>key===prior.entries[index].key)){
+      if(intro?.phase==='done')clearStarterIntro(current);
+      return;
     }
     const stick=!current.hasHistory || messagesEl.scrollHeight-messagesEl.scrollTop-messagesEl.clientHeight<120;
     const position=messagesEl.scrollTop;
-    const entries=prefix?previous.entries.slice(0,prefix):[];
-    const last=entries[prefix-1];
-    let previousDay=last?.day||'',childCount=last?.childCount||0;
-    // Keep the existing bubbles, buttons and date dividers in place when
-    // a message is appended or only the most recent optimistic row changes.
-    if(!prefix)messagesEl.replaceChildren();
-    else for(let count=previous.childCount;count>childCount;count--)messagesEl.removeChild(messagesEl.lastElementChild);
-    for (let index=prefix;index<rows.length;index++) {
-      const message=rows[index];
-      const day=chatDate(message.createdAt);
-      if (day && day!==previousDay) {
-        messagesEl.append(element('div','chat-date-divider',day));previousDay=day;childCount++;
-      }
-      const sender=['client','seller','system'].includes(message.sender)?message.sender:'system';
-      const row=element('div','chat-message '+sender);
-      if (message.type==='order_card') appendOrderCard(row,message,current);
-      else if(message.type==='payment_card') appendPaymentCard(row,message,current);
-      else {
-        const bubble=element('div','chat-message-bubble');
-        if (sender==='seller') bubble.append(element('strong','chat-role-label','Продавец'));
-        if(message.text) bubble.append(element('span','',message.text));
-        if(message.attachment) bubble.append(renderAttachment(current,message.attachment,message.localFile));
-        bubble.append(element('small','chat-message-time',message.pendingDelivery&&message.pendingDelivery!=='…'?message.pendingDelivery:dateTime(message.createdAt)));
-        row.append(bubble);
-      }
-      messagesEl.append(row);
-      entries.push({key:keys[index],day:previousDay,childCount:++childCount});
+    const oldKeys=new Map((prior?.entries||[]).map(entry=>[entry.key,entry]));
+    const oldIds=new Map((prior?.entries||[]).map(entry=>[entry.messageId,entry]));
+    const oldDividers=new Map();
+    for(const entry of prior?.entries||[])if(entry.divider){
+      if(!oldDividers.has(entry.day))oldDividers.set(entry.day,[]);
+      oldDividers.get(entry.day).push(entry.divider);
     }
-    if(waiting) {
-      const dots=element('div','chat-initial-dots order-chat-loading');
-      dots.setAttribute('role','status');
-      dots.setAttribute('aria-label',current.paymentIntro?'Продавец печатает…':preview?'Отправляем заказ':'Ожидаем ответ');
-      for(let i=0;i<3;i++) {
-        const dot=element('span','','●');dot.setAttribute('aria-hidden','true');dots.append(dot);
+    const entries=[],children=[],reused=new Set();
+    let previousDay='';
+    for(let index=0;index<rows.length;index++){
+      const message=rows[index],key=keys[index],day=chatDate(message.createdAt);
+      let divider=null;
+      if(day&&day!==previousDay){
+        divider=oldDividers.get(day)?.shift()||element('div','chat-date-divider',day);
+        children.push(divider);previousDay=day;
       }
-      messagesEl.append(dots);childCount++;
+      let node=oldKeys.get(key)?.node;
+      const optimistic=intro?.promotions.get(message.messageId);
+      if(!node&&optimistic){
+        node=oldIds.get(optimistic)?.node;
+        if(node){
+          if(message.type==='order_card'){
+            node.replaceChildren();appendOrderCard(node,message,current);
+          }else{
+            const timestamp=node.querySelector('.chat-message-time');
+            if(timestamp)timestamp.textContent=dateTime(message.createdAt);
+          }
+        }
+      }
+      if(!node||reused.has(node))node=makeChatRow(message,current);
+      reused.add(node);children.push(node);
+      entries.push({key,messageId:message.messageId,node,day:previousDay,divider});
     }
-    current.hasHistory=true;current.renderedChat={entries,waiting,childCount};
+    let dots=null;
+    if(dotsKind){
+      dots=prior?.dotsKind===dotsKind?prior.dots:element('div','chat-initial-dots order-chat-loading');
+      if(!dots.firstElementChild){
+        dots.setAttribute('role','status');
+        dots.setAttribute('aria-label',intro.phase==='typing'?'Продавец печатает…':'Ожидаем ответ');
+        for(let i=0;i<3;i++){
+          const dot=element('span','','●');dot.setAttribute('aria-hidden','true');dots.append(dot);
+        }
+      }
+      children.push(dots);
+    }
+    // Existing messages and date dividers stay mounted across both reveal steps.
+    // Inserting an earlier starter row also preserves later SSE/draft bubbles.
+    const expected=new Set(children);
+    for(const node of [...messagesEl.children])if(!expected.has(node))node.remove();
+    let cursor=messagesEl.firstElementChild;
+    for(const node of children){
+      if(node===cursor)cursor=cursor.nextElementSibling;
+      else messagesEl.insertBefore(node,cursor);
+    }
+    current.hasHistory=true;current.renderedChat={entries,dotsKind,dots,childCount:children.length};
     if(stick)scrollChatToEnd(current);
     else messagesEl.scrollTop=position;
+    if(intro?.phase==='done')clearStarterIntro(current);
   }
   async function markChatRead(current) {
     if(session!==current||!current.active||current.initialWaiting||!current.unread||document.hidden||current.markingRead)return;
@@ -9501,7 +9559,7 @@ document.addEventListener("click", (e) => {
     } catch { /* Не помечаем непрочитанное без ответа сервера. */ }
     finally { current.markingRead=false; }
   }
-  async function acceptHistory(current,result) {
+  async function acceptHistory(current,result,starterMode='') {
     belongs(result,current.access);
     if(current.receiptPending&&current.addonReceipt&&
        (result.addonDelivered!==true||result.addonRequestId!==current.addonReceipt.requestId))return;
@@ -9535,7 +9593,12 @@ document.addEventListener("click", (e) => {
     if(confirmedWatch&&!summaryDirty.has(current.access.orderId))confirmedWatch.summaryKnown=true;
     if(session!==current)return;
     current.active=result.summary.isActive===true;
-    if(current.active){current.startChoice=false;current.detailsPending=false;}
+    if(current.active){
+      current.startChoice=false;current.detailsPending=false;
+      if(starterMode)acceptStarterReply(current,result,starterMode);
+      // Another tab may already have activated this chat. No artificial replay.
+      if(current.starterIntro&&!current.starterIntro.eventId)clearStarterIntro(current);
+    }
     current.historyVerified=true;
     current.pollFailures=0;
     current.canCompose=current.active||!current.receiptPending;
@@ -9614,9 +9677,8 @@ document.addEventListener("click", (e) => {
       if(action==='chat_payment_details'){
         belongs(result,current.access);
         if(result.summary.isActive!==true)throw new Error('Не удалось подтвердить начало переписки.');
-        delayPaymentDetailsReply(current,result);
       }
-      await acceptHistory(current,result);
+      await acceptHistory(current,result,action==='chat_payment_details'?'details':action==='chat_activate'?'explicit':'');
       if(session===current&&current.historyEpoch===epoch&&current.historyVerified&&
          syncWatch&&healthyChatWatch(current.access)===syncWatch&&syncWatch.generation===syncGeneration&&
          !realtimeDirty.has(current.access.orderId))syncWatch.synced=true;
@@ -9637,7 +9699,7 @@ document.addEventListener("click", (e) => {
         if(action==='chat_payment_details'){
           // A lost response must not start a second chat; the server's activation
           // is idempotent and a retry returns existing history.
-          clearPaymentDetailsPreview(current,true);
+          clearStarterIntro(current,true);
           current.detailsPending=false;
           current.startChoice=!current.active;
           showChatError(errorText(error),()=>{
@@ -9675,7 +9737,7 @@ document.addEventListener("click", (e) => {
         current.historyVerified=false;
         if(!current.hasHistory) {
           messagesEl.replaceChildren();current.renderedChat=null;
-          current.initialWaiting=false;current.initialHistory=null;current.initialRevealToken=null;
+          clearStarterIntro(current);current.initialHistory=null;
         }
         if (!temporary&&prior===before && prior?.chatToken===current.access.chatToken) {
           try {replaceOnlineSavedOrders(savedOrders.map(order=>order===prior?
@@ -9930,6 +9992,11 @@ document.addEventListener("click", (e) => {
     if (!document.hidden) pushKeyCheckedAt = null;
     syncRealtimeWatches();
     if (document.hidden) {
+      const intro=session?.starterIntro;
+      if(intro){
+        intro.immediate=true;
+        if(intro.eventId)revealStarterReply(session,intro);
+      }
       stopChatPolling();clearTimeout(realtimeTimer);realtimeTimer=null;realtimeDirty.clear();summaryDirty.clear();
       // iOS may suspend SSE in the background without delivering onState(false).
       for(const watch of realtimeWatches.values()){watch.synced=false;watch.summaryKnown=false;watch.pendingTextsPulled=false;}

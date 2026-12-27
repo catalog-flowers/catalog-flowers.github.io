@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-uhL9i474LuqUL3nFTiHh3cWqZ51p7TBCeRih7oIMVV0='; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src https://botanical-book-gateway.asahi-higashi.chatgpt.site; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#f3f0e2"><meta name="robots" content="noindex,nofollow"><meta name="flower-book-api" content="https://botanical-book-gateway.asahi-higashi.chatgpt.site/book-api/">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-GrWDH8SRCauJAmgUp65SBYJu2HhrEWY2EWhWZPUkpcI='; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src https://botanical-book-gateway.asahi-higashi.chatgpt.site; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#f3f0e2"><meta name="robots" content="noindex,nofollow"><meta name="flower-book-api" content="https://botanical-book-gateway.asahi-higashi.chatgpt.site/book-api/">
 <title>Запись на выдачу · Каталог цветов</title><link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0MCIgaGVpZ2h0PSI0MCIgdmlld0JveD0iMCAwIDQwIDQwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImEiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agc3RvcC1jb2xvcj0iI2YwZjBkNyIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2RjZThjYSIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjxyZWN0IHg9IjEiIHk9IjEiIHdpZHRoPSIzOCIgaGVpZ2h0PSIzOCIgcng9IjEzIiBmaWxsPSJ1cmwoI2EpIiBzdHJva2U9IiNiMmMzOWQiLz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyMCAxOCkiIGZpbGw9IiNmZGZjZjIiIHN0cm9rZT0iIzcxODA2NCIgc3Ryb2tlLXdpZHRoPSIxLjI1Ij48ZWxsaXBzZSBjeT0iLTUuNSIgcng9IjMuMyIgcnk9IjUuMyIvPjxlbGxpcHNlIGN5PSItNS41IiByeD0iMy4zIiByeT0iNS4zIiB0cmFuc2Zvcm09InJvdGF0ZSg3MikiLz48ZWxsaXBzZSBjeT0iLTUuNSIgcng9IjMuMyIgcnk9IjUuMyIgdHJhbnNmb3JtPSJyb3RhdGUoMTQ0KSIvPjxlbGxpcHNlIGN5PSItNS41IiByeD0iMy4zIiByeT0iNS4zIiB0cmFuc2Zvcm09InJvdGF0ZSgyMTYpIi8+PGVsbGlwc2UgY3k9Ii01LjUiIHJ4PSIzLjMiIHJ5PSI1LjMiIHRyYW5zZm9ybT0icm90YXRlKDI4OCkiLz48Y2lyY2xlIHI9IjMuMSIgZmlsbD0iI2RiYjk2NSIgc3Ryb2tlPSIjYjM4ZTQ1Ii8+PC9nPjxwYXRoIGQ9Ik0yMCAyNHExIDYtNCA5bTItNHEtNSAwLTctNCA1LTEgNyA0WiIgZmlsbD0iI2E2YjY5MSIgc3Ryb2tlPSIjNzE4MDY0IiBzdHJva2Utd2lkdGg9IjEuMSIvPjwvc3ZnPgo=">
 <style>@font-face {
   font-family: 'Fira Sans';
@@ -219,7 +219,8 @@ THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
     (r.time===null||timePattern.test(r.time))&&Array.isArray(r.orders)&&r.orders.every(displayId)).slice(0,10);
   const cleanCalendar=rows=>(Array.isArray(rows)?rows:[]).filter(d=>datePattern.test(d?.date||'')&&!Number.isNaN(Date.parse(d.date+'T00:00:00Z'))&&Array.isArray(d?.times))
     .slice(0,31).map(d=>({date:d.date,times:[...new Set(d.times.filter(t=>timePattern.test(t)))].sort()}));
-  let state={step:0,busy:false,error:'',phone:'',session:null,orders:[],visits:[],selected:new Set(),calendar:null,date:null,time:null,period:0,intent:null,open:false};
+  const freshState=()=>({step:0,busy:false,error:'',phone:'',session:null,proofs:[],orders:[],visits:[],selected:new Set(),calendar:null,date:null,time:null,period:0,intent:null,open:false,refreshNeeded:null});
+  let state=freshState();
   const announce=s=>{alert.textContent=s;};
   function steps(){
     progress.replaceChildren();
@@ -228,12 +229,19 @@ THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
       if(i===state.step)el.setAttribute('aria-current','step');progress.append(el);
     }
   }
+  const bookError=(code,status)=>Object.assign(Error(),{code,status});
+  const refreshCode=code=>['BOOK_REFRESH','BOOK_PROOF_REQUIRED','BOOK_ORDERS_CHANGED'].includes(code);
+  const retryable=({code,status}={})=>code==='BOOK_NETWORK'||code==='BOOK_SOURCE'&&(!status||[200,500,502,503,504].includes(status));
+  const shortWait=()=>new Promise(resolve=>setTimeout(resolve,450+Math.floor(Math.random()*250)));
   async function api(action,payload){
-    if(!endpoint)throw Object.assign(Error(),{code:'BOOK_CLOSED'});
-    const response=await fetch(new URL(action,endpoint),{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',
-      headers:{'content-type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(14500)});
-    const result=await response.json();
-    if(!response.ok||result?.success!==true)throw Object.assign(Error(),{code:result?.code||'BOOK_SOURCE'});
+    if(!endpoint)throw bookError('BOOK_CLOSED');
+    let response;
+    try {
+      response=await fetch(new URL(action,endpoint),{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',
+        headers:{'content-type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(14500)});
+    }catch{throw bookError('BOOK_NETWORK');}
+    const result=await response.json().catch(()=>null);
+    if(!response.ok||result?.success!==true)throw bookError(result?.code||(response.status>=500||response.ok?'BOOK_SOURCE':'BOOK_INVALID'),response.status);
     return result;
   }
   function message(code){
@@ -247,14 +255,18 @@ THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
       BOOK_INVALID:'Проверьте выбранные заказы или дату.'
     })[code]||'Нет связи. Проверьте интернет и повторите.';
   }
-  async function run(busyText,job,fallback){
+  async function run(busyText,job){
     if(state.busy)return;state.busy=true;state.error='';announce(busyText);draw();
     try{await job();}
-    catch(error){const code=error?.code;if(fallback)await fallback(code);else state.error=message(code);}
+    catch(error){
+      if(error?.code==='BOOK_CLOSED'){state.open=false;state.refreshNeeded=null;forgetCalendar();}
+      state.error=message(error?.code);
+    }
     finally{state.busy=false;announce(state.error||'');draw();}
   }
   function reset(){
-    state={step:0,busy:false,error:'',phone:'',session:null,orders:[],visits:[],selected:new Set(),calendar:null,date:null,time:null,period:0,intent:null,open:false};
+    if(state.busy)return;
+    state=freshState();
     draw();$('#phone')?.focus();
   }
   function showError(container){
@@ -284,16 +296,13 @@ THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
     const submit=text('button',state.busy?'Проверяем…':'Найти заказы','primary');
     submit.type='submit';submit.disabled=state.busy;form.append(submit);
     form.addEventListener('submit',e=>{
-      e.preventDefault();const phone=normalize(state.phone),proofs=phone?loadProofs(phone):[];
-      if(!phone){state.error='Введите 10 цифр номера телефона.';draw();$('#phone')?.setAttribute('aria-invalid','true');$('#phone')?.focus();return;}
+      e.preventDefault();
+      if(!normalize(state.phone)){state.error='Введите 10 цифр номера телефона.';draw();$('#phone')?.setAttribute('aria-invalid','true');$('#phone')?.focus();return;}
       void run('Проверяем заказы',async()=>{
-        const result=await api('lookup',{phone,proofs});
-        state.orders=cleanOrders(result.orders);state.visits=cleanVisits(result.visits);
-        state.session=typeof result.session==='string'?result.session:null;state.open=result.open===true;
-        if(!state.session||!state.orders.length)throw Object.assign(Error(),{code:'BOOK_PROOF_REQUIRED'});
+        Object.assign(state,await lookupOrders());
         state.selected=new Set(state.orders.filter(o=>o.bookable).map(o=>o.ref));
         state.step=state.visits.length&&!state.selected.size?2:1;
-        if(state.open&&state.selected.size)await options();
+        if(state.open&&state.selected.size)await optionsOrRefresh();
       });
     });
     card.append(form);view.append(card);
@@ -311,12 +320,82 @@ THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
     for(const r of state.visits)c.append(receipt(r));
     c.append(text('p','Если дата или время неверны, свяжитесь с организатором выдачи.','note-change'));view.append(c);
   }
+  function forgetCalendar(){state.calendar=null;state.intent=null;state.date=null;state.time=null;}
+  async function lookupOrders(){
+    const phone=normalize(state.phone),proofs=loadProofs(phone);
+    if(!phone)throw bookError('BOOK_INVALID');
+    const result=await api('lookup',{phone,proofs});
+    const orders=cleanOrders(result.orders),visits=cleanVisits(result.visits);
+    if(typeof result.session!=='string'||!result.session||!orders.length)throw bookError('BOOK_PROOF_REQUIRED');
+    return {session:result.session,proofs,orders,visits,open:result.open===true};
+  }
+  function preserveSelection(date=state.date,time=state.time){
+    const ids=[...state.selected];
+    // Masked refs are positional; even equal suffixes cannot identify a choice across sessions.
+    const proofs=ids.map(id=>orderPattern.test(id)?state.proofs.find(p=>p.orderId===id):null);
+    return {date,time,proofs:proofs.every(Boolean)?proofs:[]};
+  }
+  async function refreshSelection(prior){
+    forgetCalendar();state.refreshNeeded=prior;
+    const updated=await lookupOrders();
+    Object.assign(state,updated);state.refreshNeeded=null;
+    const exact=prior.proofs.length>0&&prior.proofs.every(p=>state.proofs.some(x=>x.orderId===p.orderId&&x.chatToken===p.chatToken)&&state.orders.some(o=>o.ref===p.orderId));
+    const received=exact&&state.visits.some(v=>prior.proofs.every(p=>v.orders.includes(p.orderId)));
+    state.selected=new Set(exact&&!received?prior.proofs.filter(p=>state.orders.some(o=>o.ref===p.orderId&&o.bookable)).map(p=>p.orderId):[]);
+    // A changed selection cannot silently become a smaller booking.
+    if(!received&&state.selected.size!==prior.proofs.length)state.selected.clear();
+    state.step=received?2:1;
+    if(received||!state.open)return;
+    if(!state.selected.size){
+      state.error=state.orders.some(o=>o.bookable)?'Данные обновились. Выберите заказы ещё раз.':'Не удалось подтвердить выбранные заказы. Проверьте уже записанные визиты.';
+      return;
+    }
+    try { await options(prior.date); }
+    catch(error){
+      // A lookup is bounded to one attempt per action, even if the source moved again.
+      if(refreshCode(error?.code))state.refreshNeeded=prior;
+      throw error;
+    }
+    if(prior.time&&state.calendar.some(d=>d.date===state.date&&d.times.includes(prior.time))){
+      state.time=prior.time;
+      state.period=Math.max(0,periods.findIndex(p=>prior.time>=p.start&&prior.time<=p.end));
+    }
+    if(prior.time)state.error=state.time?'Время ещё доступно. Подтвердите запись снова.':message('BOOK_REFRESH');
+  }
+  async function optionsOrRefresh(prefer=null){
+    if(state.refreshNeeded)return refreshSelection(state.refreshNeeded);
+    const prior=preserveSelection(prefer);
+    try {await options(prefer);}
+    catch(error){if(!refreshCode(error?.code))throw error;await refreshSelection(prior);}
+  }
+  async function confirmSelection(){
+    const body=Object.freeze({intent:state.intent,date:state.date,time:state.time});
+    const prior=preserveSelection();
+    const confirm=async()=>{
+      const res=await api('confirm',body);
+      const visits=cleanVisits(res.visits);
+      if(!visits.length)throw bookError('BOOK_SOURCE',200);
+      state.visits=visits;state.step=2;forgetCalendar();
+    };
+    let failed;
+    try {await confirm();return;} catch(error){failed=error;}
+    // Reuse the exact original ticket; the server checks its receipt before any new write.
+    if(retryable(failed)&&navigator.onLine!==false){
+      await shortWait();
+      try {await confirm();return;} catch(error){failed=error;}
+    }
+    if(refreshCode(failed?.code)||retryable(failed)&&navigator.onLine!==false){
+      await refreshSelection(prior);
+      return;
+    }
+    throw failed;
+  }
   async function options(prefer=null){
     const picked=[...state.selected];
     const r=await api('options',{session:state.session,orders:picked});
     state.calendar=cleanCalendar(r.calendar);
     state.intent=typeof r.intent==='string'?r.intent:null;
-    state.date=state.calendar.some(x=>x.date===prefer)?prefer:null;state.time=null;
+    state.date=state.calendar.some(x=>x.date===prefer&&x.times.length)?prefer:null;state.time=null;
   }
   function choose(){
     const n=state.selected.size,c=panel('Найдено '+state.orders.length+' '+phrase(state.orders.length),'Выберите заказы, которые заберёте за один визит.');
@@ -325,20 +404,20 @@ THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
       const b=btn(order.id,'pick',()=>{
         if(state.selected.has(order.ref))state.selected.delete(order.ref);else state.selected.add(order.ref);
         const date=state.date;
-        state.calendar=null;state.intent=null;state.date=null;state.time=null;state.error='';
-        if(state.open&&state.selected.size)void run('Обновляем время',()=>options(date));else draw();
+        forgetCalendar();state.error='';
+        if(state.open&&state.selected.size)void run('Обновляем время',()=>optionsOrRefresh(date));else draw();
       },'order-'+order.ref);
-      b.setAttribute('aria-pressed',String(state.selected.has(order.ref)));b.disabled=state.busy;box.append(b);
+      b.setAttribute('aria-pressed',String(state.selected.has(order.ref)));b.disabled=state.busy||Boolean(state.refreshNeeded);box.append(b);
     }
     if(!box.children.length)c.append(text('p',list(state.orders.map(o=>o.id)),'sub'));
     c.append(box);
-    if(state.open&&!state.calendar&&!state.busy&&n&&state.error){
-      const b=btn('Повторить поиск времени','plain',()=>void run('Подбираем даты',()=>options()));c.append(b);
+    if(state.open&&!state.calendar&&!state.busy&&(n||state.refreshNeeded)&&state.error){
+      const b=btn('Повторить поиск времени','plain',()=>void run('Подбираем даты',()=>optionsOrRefresh()));c.append(b);
     }
     if(!state.open)c.append(text('p','Новые записи сейчас закрыты.','sub'));
     showError(c);view.append(c);currentVisits();
     if(state.calendar)calendar();
-    view.append(btn('Другой номер','plain',reset));
+    const other=btn('Другой номер','plain',reset);other.disabled=state.busy;view.append(other);
   }
   function calendar(){
     const c=panel('Дата выдачи','Выберите удобный день.');
@@ -380,18 +459,7 @@ THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
     if(selected&&state.time){
       const detail=text('p',(state.selected.size===1?'Заказ будет готов к ':'Все выбранные заказы будут готовы к ')+state.time+'.','slot-summary');c.append(detail);
       const b=btn(state.busy?'Подтверждаем…':'Подтвердить запись','primary',()=>{
-        const date=state.date,time=state.time;
-        void run('Подтверждаем запись',async()=>{
-          const res=await api('confirm',{intent:state.intent,date,time});
-          const visits=cleanVisits(res.visits);
-          if(!visits.length)throw Object.assign(Error(),{code:'BOOK_SOURCE'});
-          state.visits=visits;state.step=2;state.calendar=null;
-        },async code=>{
-          if(code==='BOOK_REFRESH'){
-            try{await options(date);}catch{state.calendar=null;state.intent=null;state.time=null;}
-          }
-          state.error=message(code);
-        });
+        void run('Подтверждаем запись',confirmSelection);
       });
       b.disabled=state.busy;c.append(b);
     }

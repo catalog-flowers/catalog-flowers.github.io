@@ -7645,7 +7645,7 @@ document.addEventListener("click", (e) => {
   const send = $('sendOrderChatMessage'), attachButton = $('orderChatAttachButton');
   const allowedFiles = new Set(['image/jpeg','image/png','image/webp','application/pdf']);
   const STARTER_REPLY_MS=3000;
-  const STARTER_CARD_GAP_MS=240;
+  const STARTER_CARD_GAP_MS=440;
   const PAYMENT_DETAILS_QUESTION='Здравствуйте! Можно узнать реквизиты для оплаты?';
   const CHAT_FALLBACK_INTERVAL = 15000;
   const cachedChats = new Map(), chatOutbox = new Map();

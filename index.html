@@ -82,6 +82,9 @@
 <style>
 /* Saved orders stay accessible after sales close. Desktop moves the button inside the header. */
 .header.season-closed > #savedOrdersBanner:not([hidden]) { pointer-events: auto; }
+/* Closed catalog has no floating mini-cart. Keep the document naturally scrollable and the legal footer reachable. */
+body:has(.header.season-closed) { padding-bottom: 0; margin-bottom: 0; transition-property: none; }
+body:has(.header.season-closed) #flowerMiniCart { display: none !important; }
 /* Booking system notices keep the date and time together without changing the bubble typography. */
 .chat-message.system .chat-message-bubble > .chat-booking-when { display: block; font-size: inherit; font-weight: 600; line-height: inherit; white-space: nowrap; overflow-wrap: normal; }
 /* Saved-order list: keep the full total visible; preserve the complete accessible title. */

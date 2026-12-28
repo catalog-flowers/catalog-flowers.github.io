@@ -856,20 +856,52 @@ function flowerPhotoFallback(img, original, placeholder) {
   const checkoutPattern=/^reset3-[0-9]{13}-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   const normalizeCheckoutGeneration=value=>value===undefined||value===''?'':typeof value==='string'&&checkoutPattern.test(value)?value:null;
   function storedCheckoutGeneration(){try{return normalizeCheckoutGeneration(localStorage.getItem(checkoutMarker)??'')??'';}catch{return '';}}
-  const pageCheckoutGeneration=storedCheckoutGeneration();
+  let pageCheckoutGeneration=storedCheckoutGeneration();
   const checkoutGeneration=()=>pageCheckoutGeneration;
   const checkoutScopedKey=key=>pageCheckoutGeneration?key+':checkout:'+pageCheckoutGeneration:key;
-  const rejectedCheckoutKey=checkoutScopedKey(checkoutMarker+':rejected');
+  let rejectedCheckoutKey=checkoutScopedKey(checkoutMarker+':rejected');
   let checkoutReloadPending=false;
   // Buyer-only calendar: deadlines are authoritative config, bound to this immutable checkout generation.
-  const windowKey=checkoutScopedKey('flowerClientWindowV1:'+seasonId);
-  const retiredKey=checkoutScopedKey('flowerClientCacheRetiredV1:'+seasonId);
-  const attachmentNamesKey=checkoutScopedKey('flowerChatAttachmentCacheNamesV1');
-  const scopeSuffix=pageCheckoutGeneration?':checkout:'+pageCheckoutGeneration:'';
+  let windowKey=checkoutScopedKey('flowerClientWindowV1:'+seasonId);
+  let retiredKey=checkoutScopedKey('flowerClientCacheRetiredV1:'+seasonId);
+  let attachmentNamesKey=checkoutScopedKey('flowerChatAttachmentCacheNamesV1');
+  let scopeSuffix=pageCheckoutGeneration?':checkout:'+pageCheckoutGeneration:'';
   const exactOrderKeys=new Set(['flowerOnlineSavedOrdersV1','flowerOnlineOrderDraftV1','flowerOnlinePendingOrderV1',
     'flowerOnlinePendingSheetV1','flower:payment-view:v1','flowerChatAttachmentCacheNamesV1','flowerOnlineChatHistoryLruV1:'+seasonId]);
   const orderPrefixes=['flowerOnlineChatHistoryV1:'+seasonId+':','flowerChatReadV1:'+seasonId+':',
     'flowerOnlinePendingChatV1:','flowerChatPushWelcomeDismissedV2:'];
+  // Empty device only. Existing orders, pending sends, proof caches or a retired
+  // generation must keep the original reload boundary, never migrate to a new scope.
+  function emptyOrderNamespace(allowTypedDraft=false){
+    try{
+      for(let i=0;i<localStorage.length;i++){
+        const key=localStorage.key(i)||'';
+        if(key==='flowerOnlineOrderDraftV1'&&allowTypedDraft)continue;
+        if(key.includes(':checkout:')||key.startsWith(checkoutMarker)||
+           key.startsWith('flowerClientWindowV1:')||key.startsWith('flowerClientCacheRetiredV1:')||
+           exactOrderKeys.has(key)||orderPrefixes.some(prefix=>key.startsWith(prefix)))return false;
+      }
+      return true;
+    }catch{return false;}
+  }
+  const cleanAtBoot=!pageCheckoutGeneration&&emptyOrderNamespace();
+  function adoptFirstCheckout(next){
+    if(!next||pageCheckoutGeneration||!cleanAtBoot||cachedConfig||checkoutReloadPending||
+       storedCheckoutGeneration()||!emptyOrderNamespace(true))return false;
+    try{
+      localStorage.setItem(checkoutMarker,next);
+      if(localStorage.getItem(checkoutMarker)!==next)return false;
+    }catch{return false;}
+    pageCheckoutGeneration=next;
+    rejectedCheckoutKey=checkoutScopedKey(checkoutMarker+':rejected');
+    windowKey=checkoutScopedKey('flowerClientWindowV1:'+seasonId);
+    retiredKey=checkoutScopedKey('flowerClientCacheRetiredV1:'+seasonId);
+    attachmentNamesKey=checkoutScopedKey('flowerChatAttachmentCacheNamesV1');
+    scopeSuffix=':checkout:'+next;
+    clientWindow=readClientWindow();
+    window.dispatchEvent(new Event('flower-first-checkout-scope'));
+    return true;
+  }
   const dateMs=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?(?:Z|[+-]\d{2}:\d{2})$/.test(x)&&Number.isFinite(Date.parse(x))?Date.parse(x):0;
   function ownOrderKey(key){
     if(typeof key!=='string')return false;
@@ -1049,7 +1081,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     const received=normalizeCheckoutGeneration(value);
     if(received===null)throw failure('Не удалось проверить поколение оформления.','ORDERS_CONFIG_UNAVAILABLE');
     assertCheckoutScope();
-    if(received!==pageCheckoutGeneration){reloadForCheckoutGeneration(received);throw seasonUpdated();}
+    if(received!==pageCheckoutGeneration&&!adoptFirstCheckout(received)){reloadForCheckoutGeneration(received);throw seasonUpdated();}
     return received;
   }
   function rememberRejectedCheckout(){try{localStorage.setItem(rejectedCheckoutKey,'1');}catch{}}
@@ -1351,6 +1383,9 @@ function flowerPhotoFallback(img, original, placeholder) {
     return result;
   }
 
+  let lastOpenLookupAt=0;
+  function checkoutHint(){return !checkoutReloadPending&&!checkoutRejected()&&pageCheckoutGeneration&&
+    storedCheckoutGeneration()===pageCheckoutGeneration&&lastOpenLookupAt>0&&Date.now()-lastOpenLookupAt<120000;}
   async function sheetPost(action, payload, {timeoutMs = 30000, retry = false} = {}) {
     if (!actions.has(action)) throw failure('Неизвестное действие каталога цветов.');
     // Chat / realtime requests are authenticated and checked by Apps Script.
@@ -1360,7 +1395,15 @@ function flowerPhotoFallback(img, original, placeholder) {
     if (scopedCheckout) {
       let config;
       try {
-        config = await getConfig({fresh:checkoutRejected() || (action==='order_submit' && retry)});
+        // Both actual server routes enforce preparation, generation and retirement.
+        // Look up a known scope without a redundant config GET. A retry of the
+        // exact durable request must be able to retrieve its receipt even if F1 closed.
+        // Legacy (empty) / rejected scopes still use the full authoritative config.
+        const pinned=pageCheckoutGeneration&&storedCheckoutGeneration()===pageCheckoutGeneration&&!checkoutRejected();
+        config=pinned&&(action==='order_lookup'||(action==='order_submit'&&(retry||checkoutHint())))
+          ? {prepared:true,ordersEnabled:action==='order_submit'&&(retry||!!checkoutHint()),checkoutGeneration:pageCheckoutGeneration}
+          : await getConfig({fresh:checkoutRejected()});
+        if(action==='order_lookup')lastOpenLookupAt=0;
         if(checkoutRejected())throw seasonUpdated();
         assertClientCacheActive();
         if (!config.prepared) throw failure('Владелец ещё не подготовил заказы цветов.', 'ORDERS_NOT_PREPARED');
@@ -1395,6 +1438,7 @@ function flowerPhotoFallback(img, original, placeholder) {
         assertClientCacheActive();
         assertCheckoutScope();
         if(result?.success===true&&normalizeCheckoutGeneration(result.checkoutGeneration)!==pageCheckoutGeneration)return await rejectStaleCheckout();
+        if(action==='order_lookup'&&result?.success===true&&result.lookupVersion==='flowers-orders-v1'&&result.checkoutOpen===true)lastOpenLookupAt=Date.now();
       }
       return result;
     } catch (error) {
@@ -1540,7 +1584,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     const samePayment=!old || (confirmed.status===old.status && confirmed.prepayment===old.prepayment &&
       confirmed.total===old.total && confirmed.debt===old.debt);
     const newer = !old || revision>previousRevision || (revision===previousRevision && samePayment);
-    const next = {...old,...(newer?confirmed:{}),schemaVersion:3,chatToken,
+    const next = {...old,...(newer?{...confirmed,cachedStatusUnverified:false}:{}),schemaVersion:3,chatToken,
       phone:phone || old?.phone || '',requestIds:Array.from(new Set([...(old?.requestIds || []),...(requestId?[requestId]:[])]))};
     if (newer && summary && summary.orderId === next.orderId &&
         (Date.parse(summary.lastAt)||0)>=(Date.parse(old?.lastAt)||0) &&
@@ -1616,7 +1660,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     }
     return order.statusLabel || '';
   }
-  window.FlowerOrders=Object.freeze({isOnline:!!endpoint,source,ordersSource,seasonId,getConfig,post,lookup,requestId,
+  window.FlowerOrders=Object.freeze({isOnline:!!endpoint,source,ordersSource,seasonId,getConfig,checkoutHint,post,lookup,requestId,
     orderPayload,mergeOrder,reconcileSummaries,proof,proofs,isOrderId,normalizeOrderId,isToken,statusText,receivingCity,isTemporaryReadFailure,nativeAuthority,nativeEpoch,prewarmChatAccess,checkoutGeneration,checkoutScopedKey,clientCacheRetired,clientChatClosed,rememberAttachmentCacheName,assertClientCacheActive});
 })();
 ;
@@ -1763,13 +1807,13 @@ let catalogRefreshDeferredForChat = false;
 let catalogLastLoadSource = "none";
 
 const ONLINE_ORDERS = window.FlowerOrders?.isOnline === true;
-const SAVED_ORDERS_KEY = ONLINE_ORDERS ? window.FlowerOrders.checkoutScopedKey("flowerOnlineSavedOrdersV1") : "flowerSavedOrders";
+let SAVED_ORDERS_KEY = ONLINE_ORDERS ? window.FlowerOrders.checkoutScopedKey("flowerOnlineSavedOrdersV1") : "flowerSavedOrders";
 const DEMO_SAVED_ORDERS_LIMIT = 10; // Only the offline layout demo.
 const SAVED_ORDER_SYNC_LIMIT = 10; // Wire/foreground window, never a storage limit.
 const SAVED_CHAT_CACHE_LIMIT = 8, SAVED_CHAT_CACHE_CHARS = 750000;
 const SAVED_CHAT_CACHE_PREFIX = 'flowerOnlineChatHistoryV1:'+window.FlowerOrders.seasonId+':';
-const SAVED_CHAT_CACHE_INDEX = window.FlowerOrders.checkoutScopedKey('flowerOnlineChatHistoryLruV1:'+window.FlowerOrders.seasonId);
-const SAVED_CHAT_CACHE_SUFFIX = window.FlowerOrders.checkoutScopedKey('');
+let SAVED_CHAT_CACHE_INDEX = window.FlowerOrders.checkoutScopedKey('flowerOnlineChatHistoryLruV1:'+window.FlowerOrders.seasonId);
+let SAVED_CHAT_CACHE_SUFFIX = window.FlowerOrders.checkoutScopedKey('');
 let savedChatCacheIndex;
 function ownSavedChatCacheKey(key) {
   if(typeof key!=='string'||!key.startsWith(SAVED_CHAT_CACHE_PREFIX))return false;
@@ -1852,9 +1896,29 @@ function writeSavedOrderStorage(key,value) {
 window.addEventListener('storage',event=>{
   if(event.key===SAVED_CHAT_CACHE_INDEX||ownSavedChatCacheKey(event.key))savedChatCacheIndex=null;
 });
-const ORDER_DRAFT_KEY = ONLINE_ORDERS ? window.FlowerOrders.checkoutScopedKey("flowerOnlineOrderDraftV1") : "flowerOrderDraft";
-const PENDING_ORDER_REQUEST_KEY = ONLINE_ORDERS ? window.FlowerOrders.checkoutScopedKey("flowerOnlinePendingOrderV1") : "flowerPendingOrderRequest";
-const PENDING_SHEET_KEY = ONLINE_ORDERS ? window.FlowerOrders.checkoutScopedKey("flowerOnlinePendingSheetV1") : "flowerPendingSheet";
+let ORDER_DRAFT_KEY = ONLINE_ORDERS ? window.FlowerOrders.checkoutScopedKey("flowerOnlineOrderDraftV1") : "flowerOrderDraft";
+let PENDING_ORDER_REQUEST_KEY = ONLINE_ORDERS ? window.FlowerOrders.checkoutScopedKey("flowerOnlinePendingOrderV1") : "flowerPendingOrderRequest";
+let PENDING_SHEET_KEY = ONLINE_ORDERS ? window.FlowerOrders.checkoutScopedKey("flowerOnlinePendingSheetV1") : "flowerPendingSheet";
+window.addEventListener('flower-first-checkout-scope',()=>{
+  if(!ONLINE_ORDERS||!window.FlowerOrders.checkoutGeneration())return;
+  const scoped=window.FlowerOrders.checkoutScopedKey;
+  // Only an unsent form typed during this pristine page may move. No proofs,
+  // saved orders, pending bodies or prior-generation receipts are ever copied.
+  const oldDraftKey=ORDER_DRAFT_KEY;
+  SAVED_ORDERS_KEY=scoped("flowerOnlineSavedOrdersV1");
+  SAVED_CHAT_CACHE_INDEX=scoped('flowerOnlineChatHistoryLruV1:'+window.FlowerOrders.seasonId);
+  SAVED_CHAT_CACHE_SUFFIX=scoped('');
+  ORDER_DRAFT_KEY=scoped("flowerOnlineOrderDraftV1");
+  PENDING_ORDER_REQUEST_KEY=scoped("flowerOnlinePendingOrderV1");
+  PENDING_SHEET_KEY=scoped("flowerOnlinePendingSheetV1");
+  savedChatCacheIndex=null;
+  try{const draft=localStorage.getItem(oldDraftKey);
+    if(oldDraftKey!==ORDER_DRAFT_KEY&&draft&&!localStorage.getItem(ORDER_DRAFT_KEY)){
+      localStorage.setItem(ORDER_DRAFT_KEY,draft);
+      localStorage.removeItem(oldDraftKey);
+    }
+  }catch{}
+});
 const CART_REMOVALS_KEY = window.FlowerPrototype?.cartRemovalsKey || "flowerCartRemovalsV1";
 let rejectedOrderItems = [];
 const RESET_VERSIONS_KEY = "flowerAppliedResetVersionsV2";
@@ -2015,6 +2079,7 @@ function loadSavedOrders({ fromOtherTab = false } = {}) {
     const rows=value.filter((order) => order && order.orderId && Array.isArray(order.items) &&
       (!ONLINE_ORDERS || window.FlowerOrders.proof(order)));
     return ONLINE_ORDERS ? rows.map(order => ({...order,pickup:window.FlowerOrders.receivingCity(order.pickup),
+      cachedStatusUnverified:order.syncState==="unavailable"||order.cachedStatusUnverified===true,
       syncState:fromOtherTab&&order.syncState==="confirmed"?"confirmed":"stale"})) : rows.slice(0,DEMO_SAVED_ORDERS_LIMIT);
   } catch {
     // Preserve the original storage bytes for recovery rather than deleting the keys.
@@ -4582,6 +4647,8 @@ document.getElementById("checkoutBtn").onclick = () => {
     vibrate(20);
     void refreshCatalogAvailabilityInBackground();
     prepareCheckoutForOpen();
+    // Only the first new-device bootstrap; same single-flight config as lookup.
+    if(ONLINE_ORDERS&&!window.FlowerOrders.checkoutGeneration())void window.FlowerOrders.getConfig().catch(()=>{});
     // Replace both panels in one frame. Do not leave an empty blurred backdrop
     // or briefly unlock scrolling between two full-screen windows.
     checkoutBox.classList.remove("modal-open-medium");
@@ -4595,6 +4662,7 @@ document.getElementById("checkoutBtn").onclick = () => {
 };
 
 async function checkFreshOrderAvailability() {
+  if(window.FlowerOrders.checkoutHint())return; // verified same-scope open lookup; submit still checks F1 under lock
   let config;
   try {
     config = await window.FlowerOrders.getConfig();
@@ -4724,6 +4792,7 @@ document.body.appendChild(blocker);
   let orderPayload, clientRequestId;
   try {
     if (pendingRequest && !pendingPayload) throw new Error("Не удалось прочитать прежнюю отправку.");
+    if (!pendingRequest) await checkFreshOrderAvailability();
     orderPayload = pendingPayload ? {...pendingPayload} : window.FlowerOrders.orderPayload({
       name,phone,pickup:pickupText,mode:orderMode,selectedOrderId,
       chatToken:phoneAddon?undefined:selectedProof?.chatToken,phoneAddon,customerOrderProof,orderLabel,items:submittedItems,
@@ -4731,7 +4800,6 @@ document.body.appendChild(blocker);
     });
     // Для новой отправки проверяем приём до сохранения идентификатора.
     // Уже сохранённую отправку проверяем с прежним ID даже при закрытом приёме.
-    if (!pendingRequest) await checkFreshOrderAvailability();
     clientRequestId = pendingRequest ? String(pendingRequest.id) : getOrCreateClientRequestId(orderPayload,submittedItems);
     orderPayload.clientRequestId = clientRequestId;
   } catch (error) {
@@ -5254,9 +5322,9 @@ async function shareOrderCardToMax_() {
   // Сначала помечаем карточку завершённой, затем передаём управление MAX.
   // Мобильный браузер может быть приостановлен сразу после navigator.share(),
   // поэтому очистка только после await оставляла окно для повторной отправки.
+  const sharedFile=generatedFile;
   const pendingSheetBackup = localStorage.getItem(PENDING_SHEET_KEY);
   localStorage.removeItem(PENDING_SHEET_KEY);
-  let shareCompleted = false;
 
   const hour = new Date().getHours();
   let isAddon = lastAddonReceiptForChat?.orderId === lastOrderId && Boolean(lastAddonReceiptForChat);
@@ -5283,8 +5351,7 @@ async function shareOrderCardToMax_() {
       downloadOrderPng(generatedFile);
     }
 
-    shareCompleted = true;
-    setTimeout(() => location.reload(), 300);
+    if(generatedFile===sharedFile)window.finishFlowerSharedReceipt_?.();
   } catch (error) {
     if (error && error.name === "AbortError") {
       restorePendingSheetAfterCancelledShare_(pendingSheetBackup);
@@ -5294,17 +5361,15 @@ async function shareOrderCardToMax_() {
     console.warn("Системная отправка недоступна, сохраняем PNG", error);
     try {
       downloadOrderPng(generatedFile);
-      shareCompleted = true;
-      setTimeout(() => location.reload(), 300);
+      if(generatedFile===sharedFile)window.finishFlowerSharedReceipt_?.();
     } catch (downloadError) {
       restorePendingSheetAfterCancelledShare_(pendingSheetBackup);
       console.error("Не удалось отправить карточку", downloadError);
       showToast("Не удалось открыть карточку для отправки");
     }
   } finally {
-    // После успешной передачи оставляем защиту до перезагрузки страницы.
-    // При отмене или ошибке пользователь может безопасно попробовать ещё раз.
-    if (!shareCompleted) setOrderShareInProgress_(false);
+    // The completed receipt is closed in-place; future receipts remain usable.
+    setOrderShareInProgress_(false);
   }
 }
 
@@ -5851,7 +5916,18 @@ async function drawLocalOrderPng(orderId) {
   if (!sheet) throw new Error("Карточка заказа не найдена");
 
   const data = readOrderPngData(sheet);
+  const detailed = data.items.length >= 24;
+  try {
+    return await renderLocalOrderPngData_(orderId, data, detailed);
+  } catch (error) {
+    // A mobile browser may refuse the higher-resolution bitmap under memory
+    // pressure. Retry once with the old budget, using the SAME order snapshot.
+    if (!detailed) throw error;
+    return renderLocalOrderPngData_(orderId, data, false);
+  }
+}
 
+async function renderLocalOrderPngData_(orderId, data, detailed) {
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d", { alpha: false });
   if (!context) throw new Error("Canvas недоступен");
@@ -6022,12 +6098,15 @@ async function drawLocalOrderPng(orderId) {
     (noticeHeight ? totalNoticeGap + noticeHeight : 0) +
     pad;
 
+  // Short orders keep the existing raster exactly. For long cards increase
+  // detail without changing layout; cap RGBA backing at 48 MB, not device DPR.
   const pixelScale = Math.min(
-    2,
+    detailed ? 2.5 : 2,
     16384 / logicalHeight,
-    Math.sqrt(10000000 / (width * logicalHeight))
+    Math.sqrt((detailed ? 12000000 : 10000000) / (width * logicalHeight))
   );
 
+  try {
   canvas.width = Math.max(1, Math.floor(width * pixelScale));
   canvas.height = Math.max(1, Math.floor(logicalHeight * pixelScale));
 
@@ -6400,7 +6479,18 @@ async function drawLocalOrderPng(orderId) {
     });
   }
 
-  return makeOrderPngFile(await canvasToPngBlob(canvas), orderId);
+  // Do not start a second, synchronous base64 encode of the larger bitmap
+  // while toBlob is still busy. The bounded fallback paints the smaller size.
+  const blob = detailed
+    ? (typeof canvas.toBlob === "function" ? await resolveWithin(
+        new Promise(resolve => canvas.toBlob(resolve, "image/png")), 6000, null) : null)
+    : await canvasToPngBlob(canvas);
+  if (!blob || !blob.size || context.isContextLost?.()) throw new Error("Не удалось создать PNG");
+  return makeOrderPngFile(blob, orderId);
+  } finally {
+    // Release the backing store before another export or the bounded retry.
+    canvas.width = canvas.height = 1;
+  }
 }
 
 async function createSheetPngFile({ orderId, cacheKey = "", token = sheetGenerationToken }) {
@@ -6501,7 +6591,16 @@ function renderSavedOrdersList() {
     status.className = "saved-order-card-status";
     const payment = ONLINE_ORDERS ? (window.flowerPaymentView_?.(order) || order) : order;
     status.textContent = ONLINE_ORDERS ? window.FlowerOrders.statusText(payment) : order.statusLabel || "СТАТУС ОБНОВЛЯЕТСЯ";
-    status.dataset.status = payment.syncState === "confirmed" ? payment.status : "unknown";
+    // A cached server snapshot can keep its own colour while being refreshed.
+    // This is presentation only: stale is NOT changed to confirmed.
+    const cachedFacts=payment.syncState==="stale"&&!payment.cachedStatusUnverified&&payment.schemaVersion===3&&
+      Number.isFinite(Date.parse(payment.revision))&&Number.isFinite(Date.parse(payment.createdAt))&&
+      Number.isFinite(payment.total)&&payment.total>=0&&Number.isFinite(payment.prepayment)&&payment.prepayment>=0&&
+      payment.debt===Math.max(0,Math.round((payment.total-payment.prepayment)*100)/100)&&
+      (payment.issued===true?payment.status==="issued":
+        payment.issued===false&&payment.status===(payment.debt===0?"paid":payment.prepayment>0?"debt":"unpaid"))&&!!payment.statusLabel;
+    status.dataset.status = payment.syncState==="confirmed"||cachedFacts ? payment.status : "unknown";
+    if(cachedFacts){status.title="По последним сохранённым данным";status.setAttribute("aria-label",status.textContent+". "+status.title);}
 
     main.append(title, total);
     sub.append(date, status);
@@ -7919,7 +8018,8 @@ document.addEventListener("click", (e) => {
   let realtimeTimer=null;
   // Only a scoped, confirmed PocketBase payment is allowed to outlive a page
   // reload. Keep its revision independent of the full order composition.
-  const paymentCacheKey=api.checkoutScopedKey('flower:payment-view:v1');
+  let paymentCacheKey=api.checkoutScopedKey('flower:payment-view:v1');
+  window.addEventListener('flower-first-checkout-scope',()=>{paymentCacheKey=api.checkoutScopedKey('flower:payment-view:v1');});
   function persistedPayments(){
     try{
       const data=JSON.parse(localStorage.getItem(paymentCacheKey)||'{}');
@@ -8728,15 +8828,16 @@ document.addEventListener("click", (e) => {
     closeShare();
     void shareOrderCardToMax_();
   });
-  function finishReceipt() {
+  function finishReceipt(clearStored=true) {
     closeShare();
-    try { localStorage.removeItem(PENDING_SHEET_KEY); } catch { /* Подтверждённый заказ всё равно сохранён. */ }
+    try { if(clearStored)localStorage.removeItem(PENDING_SHEET_KEY); } catch { /* Подтверждённый заказ всё равно сохранён. */ }
     lastAddonReceiptForChat=null;
     ++sheetGenerationToken;generatedFile=null;
     sheetModal.style.display='none';
     if (visible(chatModal)) lockBody();else unlockBody();
     restoreCatalogAfterChat();renderSavedOrdersSummary();
   }
+  window.finishFlowerSharedReceipt_=()=>finishReceipt(false); // own receipt removed before native share; never remove a newer receipt
   $('chooseInternalChat').addEventListener('click',()=>{
     const id=shareId;
     if (!id) return;
@@ -9619,17 +9720,22 @@ document.addEventListener("click", (e) => {
     const birth=getOrder(current.access.orderId)?.createdAt;
     const group=result._serverRows.filter(row=>row.eventId===eventId&&row.orderBirth===birth);
     const orderIndex=group.findIndex(row=>row.type==='order_card'&&row.sender==='system');
-    const order=group[orderIndex],payment=group[orderIndex+1];
+    const order=group[orderIndex];
+    const next=group[orderIndex+1];
+    // Newly activated add-on threads can contain one server-authored courtesy reply.
+    // Existing histories and already-active threads keep the original sequence.
+    const thanks=next?.sender==='seller'&&next?.type==='text'&&next.text?next:null;
+    const payment=group[orderIndex+(thanks?2:1)];
     const validCard=(row,type)=>row?.sender==='system'&&row.type===type&&
       row.snapshot?.notificationId===eventId+'_0'&&cardSnapshot(row,current);
     // A delta that has already passed these rows, or an unexpected group, is
     // ordinary history. Never make up a missing message or delay another group.
     if(orderIndex<1||!validCard(order,'order_card')||(payment&&!validCard(payment,'payment_card'))||
-       group.length!==orderIndex+(payment?2:1)||group.some((row,i)=>row.messageId!==eventId+'_'+i||
+       group.length!==orderIndex+1+Number(Boolean(thanks))+Number(Boolean(payment))||group.some((row,i)=>row.messageId!==eventId+'_'+i||
          (i<orderIndex&&(row.sender!=='client'||row.type!=='text'||!row.text)))){
       clearStarterIntro(current);return;
     }
-    intro.eventId=eventId;intro.orderCardId=order.messageId;intro.paymentId=payment?.messageId||'';
+    intro.eventId=eventId;intro.orderCardId=order.messageId;intro.thanksId=thanks?.messageId||'';intro.paymentId=payment?.messageId||'';
     for(let i=0;i<orderIndex&&i<intro.previewRows.length;i++)
       intro.promotions.set(group[i].messageId,intro.previewRows[i].messageId);
     if(intro.immediate||document.hidden||performance.now()-intro.startedAt>=STARTER_REPLY_MS)
@@ -9667,7 +9773,7 @@ document.addEventListener("click", (e) => {
           ?[...rows.filter(row=>!intro.expectedEventId||row.eventId!==intro.expectedEventId),...intro.previewRows]
           :[...intro.previewRows,...rows];
         else if(intro.phase==='typing')rows=intro.mode==='addon'
-          ?rows.filter(row=>row.messageId!==intro.orderCardId&&row.messageId!==intro.paymentId)
+          ?rows.filter(row=>row.messageId!==intro.orderCardId&&row.messageId!==intro.thanksId&&row.messageId!==intro.paymentId)
           :rows.filter(row=>row.eventId!==intro.eventId||row.sender!=='seller');
         else if(intro.phase==='card')rows=rows.filter(row=>row.messageId!==intro.paymentId);
       }
@@ -11040,7 +11146,9 @@ document.addEventListener("click", (e) => {
         messages.scrollTop=stick?messages.scrollHeight:oldTop;
       }
       if(keyboard&&field&&fit&&fit!==chat&&fit.contains(field))revealField(field,fit);
-      if(keyboard&&field&&!owner&&!shown.length){
+      // Let a buyer swipe through search results while the keyboard stays open.
+      // Re-centering this field on every visualViewport scroll undoes the gesture.
+      if(keyboard&&field&&field.id!=='searchInput'&&!owner&&!shown.length){
         const r=field.getBoundingClientRect();
         const bottom=offset+h;
         if(r.bottom>bottom-12)window.scrollBy({top:r.bottom-bottom+12,behavior:'instant'});

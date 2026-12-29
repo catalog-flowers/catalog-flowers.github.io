@@ -766,13 +766,21 @@ function flowerPhotoFallback(img, original, placeholder) {
     purchaseObserver = new MutationObserver(syncPurchase);
     purchaseObserver.observe(card.querySelector('.product-right'), { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['disabled', 'aria-label', 'class'] });
   }
-  function openData() {
+  let infoEntrance=null;
+  function openData(origin=null) {
+    const from=origin?.isConnected ? origin.getBoundingClientRect() : null;
     const online = window.FlowerPrototype?.isOnline === true;
     $('flowerDataTitle').textContent = online ? 'Важная информация' : 'Таблица каталога';
     $('flowerDemoDataActions').hidden = online;
     $('flowerDataStatus').hidden = online;
-    $('flowerDataDialog').showModal();
+    const dialog=$('flowerDataDialog');
+    dialog.showModal();
+    infoEntrance?.cancel();
+    infoEntrance=animateFlowerLauncherPanel(dialog,from);
   }
+  $('flowerDataDialog').addEventListener('close',()=>{
+    if(!$('flowerDataDialog').open){infoEntrance?.cancel();infoEntrance=null;}
+  });
   function refreshAfterImport(rows) {
     category = ''; subtype = '';
     $('searchInput').value = '';
@@ -1091,10 +1099,10 @@ function flowerPhotoFallback(img, original, placeholder) {
     const next=normalizeCheckoutGeneration(event.newValue??'');
     if(next&&newerCheckoutGeneration(next,pageCheckoutGeneration))reloadForCheckoutGeneration(next);
   });
-  async function rejectStaleCheckout(){
+  async function rejectStaleCheckout(lookupDeadline=0){
     rememberRejectedCheckout();
     // This GET is performed only after a stale checkout response, never a polling loop.
-    try{await getConfig({fresh:true});}catch{}
+    try{if(!lookupDeadline||Date.now()<lookupDeadline)await getConfig({fresh:true,lookupDeadline});}catch{}
     checkoutReloadPending=true;throw seasonUpdated();
   }
   function isTemporaryReadFailure(error) {
@@ -1110,7 +1118,23 @@ function flowerPhotoFallback(img, original, placeholder) {
     }
     return url;
   }
-  async function readJson(url, options, timeoutMs) {
+  // A checkout lookup is read-only. Its deadline never extends a mutation or a chat request.
+  const lookupBudgetMs=75000, lookupConfigMs=32000;
+  function lookupRemaining(deadline,limit) {
+    const ms=Math.min(limit,deadline-Date.now());
+    if(ms<=0)throw failure('Сервер отвечает слишком долго.','REQUEST_TIMEOUT');
+    return ms;
+  }
+  function lookupWait(work,deadline){
+    // A caller may join a config request that other consumers still need. Stop
+    // waiting at its own deadline without cancelling the shared background read.
+    const ms=lookupRemaining(deadline,lookupBudgetMs);
+    let timer;
+    return Promise.race([work,new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(failure('Сервер отвечает слишком долго.','REQUEST_TIMEOUT')),ms);
+    })]).finally(()=>clearTimeout(timer));
+  }
+  async function readJson(url, options, timeoutMs, checkoutRead=false) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -1119,7 +1143,11 @@ function flowerPhotoFallback(img, original, placeholder) {
         cache:'no-store', referrerPolicy:'no-referrer',
       });
       if (!response.ok) throw Object.assign(failure('Сервис заказов временно недоступен.','NETWORK_ERROR'), {httpStatus:response.status});
-      return await response.json();
+      try{return await response.json();}
+      catch(error){
+        if(checkoutRead&&error?.name==='SyntaxError')throw failure('Сервис вернул некорректный ответ.','LOOKUP_RESPONSE_INVALID');
+        throw error;
+      }
     } catch (error) {
       if (error?.name === 'AbortError') throw failure('Сервер отвечает слишком долго.', 'REQUEST_TIMEOUT');
       if(error?.code)throw error;
@@ -1128,15 +1156,15 @@ function flowerPhotoFallback(img, original, placeholder) {
       clearTimeout(timer);
     }
   }
-  async function getConfig({fresh = false} = {}) {
+  async function getConfig({fresh = false, lookupDeadline=0} = {}) {
     assertCheckoutScope();
     if (!fresh && cachedConfig && Date.now() - configAt < 15000) return cachedConfig;
-    if (configRequest) return configRequest;
+    if (configRequest) return lookupWait(configRequest,lookupDeadline||Date.now()+12000);
     const url = serverUrl();
     url.searchParams.set('chat','1');
     url.searchParams.set('action','config');
     configRequest = (async () => {
-      const data = await readJson(url, {method:'GET'}, 12000);
+      const data = await readJson(url,{method:'GET'},lookupDeadline?lookupRemaining(lookupDeadline,lookupConfigMs):12000,!!lookupDeadline);
       if(data?.source===source&&data.success===false&&data.code==='ORDERS_CONFIG_UNAVAILABLE')
         throw failure(data.message||data.error||'Настройки временно недоступны.','ORDERS_CONFIG_UNAVAILABLE');
       if (data?.source !== source || data.ordersSource !== ordersSource ||
@@ -1402,7 +1430,7 @@ function flowerPhotoFallback(img, original, placeholder) {
   let lastOpenLookupAt=0;
   function checkoutHint(){return !checkoutReloadPending&&!checkoutRejected()&&pageCheckoutGeneration&&
     storedCheckoutGeneration()===pageCheckoutGeneration&&lastOpenLookupAt>0&&Date.now()-lastOpenLookupAt<120000;}
-  async function sheetPost(action, payload, {timeoutMs = 30000, retry = false} = {}) {
+  async function sheetPost(action, payload, {timeoutMs = 30000, retry = false, lookupDeadline=0, lookupCurrent=null} = {}) {
     if (!actions.has(action)) throw failure('Неизвестное действие каталога цветов.');
     // Chat / realtime requests are authenticated and checked by Apps Script.
     // A separate public settings request must not delay every chat operation.
@@ -1418,7 +1446,7 @@ function flowerPhotoFallback(img, original, placeholder) {
         const pinned=pageCheckoutGeneration&&storedCheckoutGeneration()===pageCheckoutGeneration&&!checkoutRejected();
         config=pinned&&(action==='order_lookup'||(action==='order_submit'&&(retry||checkoutHint())))
           ? {prepared:true,ordersEnabled:action==='order_submit'&&(retry||!!checkoutHint()),checkoutGeneration:pageCheckoutGeneration}
-          : await getConfig({fresh:checkoutRejected()});
+          : await getConfig({fresh:checkoutRejected(),lookupDeadline:action==='order_lookup'?lookupDeadline:0});
         if(action==='order_lookup')lastOpenLookupAt=0;
         if(checkoutRejected())throw seasonUpdated();
         assertClientCacheActive();
@@ -1439,21 +1467,31 @@ function flowerPhotoFallback(img, original, placeholder) {
     }
     try {
       assertCheckoutScope();
+      if(action==='order_lookup'&&lookupDeadline){
+        if(document.hidden){await pauseLookupRetry(0,lookupDeadline);if(document.hidden)throw failure('Проверка приостановлена.','LOOKUP_PAUSED');}
+        lookupRemaining(lookupDeadline,lookupBudgetMs);
+      }
+      if(action==='order_lookup'&&lookupCurrent&&!lookupCurrent())throw failure('Номер изменён.','LOOKUP_PHONE_CHANGED');
       const result = await readJson(serverUrl(), {
         method:'POST', body:JSON.stringify({...wirePayload, source:ordersSource, action}),
-      }, timeoutMs);
+      }, lookupDeadline&&action==='order_lookup'?lookupRemaining(lookupDeadline,timeoutMs):timeoutMs,action==='order_lookup');
+      if(action==='order_lookup'&&lookupDeadline){
+        if(document.hidden){await pauseLookupRetry(0,lookupDeadline);if(document.hidden)throw failure('Проверка приостановлена.','LOOKUP_PAUSED');}
+        lookupRemaining(lookupDeadline,lookupBudgetMs);
+      }
+      if(action==='order_lookup'&&lookupCurrent&&!lookupCurrent())throw failure('Номер изменён.','LOOKUP_PHONE_CHANGED');
       if (result?.source !== source || result.ordersSource !== ordersSource || typeof result.success !== 'boolean') {
         throw failure('Не получено подтверждение от сервера цветов.');
       }
       if(scopedCheckout){
         // Never apply a late receipt or lookup to another checkout generation.
         if(result?.success===false&&result.code==='CLIENT_CACHE_RETIRED'){
-          receiveClientRetirement(result);try{await getConfig({fresh:true});}catch{}throw clientCacheFailure();
+          receiveClientRetirement(result);try{if(!lookupDeadline||Date.now()<lookupDeadline)await getConfig({fresh:true,lookupDeadline});}catch{}throw clientCacheFailure();
         }
-        if(result?.success===false&&result.code==='SEASON_UPDATED')return await rejectStaleCheckout();
+        if(result?.success===false&&result.code==='SEASON_UPDATED')return await rejectStaleCheckout(lookupDeadline);
         assertClientCacheActive();
         assertCheckoutScope();
-        if(result?.success===true&&normalizeCheckoutGeneration(result.checkoutGeneration)!==pageCheckoutGeneration)return await rejectStaleCheckout();
+        if(result?.success===true&&normalizeCheckoutGeneration(result.checkoutGeneration)!==pageCheckoutGeneration)return await rejectStaleCheckout(lookupDeadline);
         if(action==='order_lookup'&&result?.success===true&&result.lookupVersion==='flowers-orders-v1'&&result.checkoutOpen===true)lastOpenLookupAt=Date.now();
       }
       return result;
@@ -1478,24 +1516,43 @@ function flowerPhotoFallback(img, original, placeholder) {
     }
     return isTemporaryReadFailure(error);
   }
-  async function lookup(payload, {onRetry} = {}) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      const started = Date.now();
-      try {
-        const result = await post('order_lookup', payload, {timeoutMs:30000});
-        if (result.success === false && !result.seasonClosed && result.code !== 'SEASON_CLOSED' && result.status !== 'season_closed') {
-          throw lookupFailure({code:result.code}, 'LOOKUP');
-        }
+  async function pauseLookupRetry(ms,deadline) {
+    const ready=()=>!document.hidden&&navigator.onLine!==false;
+    if(ready())await new Promise(resolve=>setTimeout(resolve,Math.min(ms,lookupRemaining(deadline,lookupBudgetMs))));
+    if(ready()||Date.now()>=deadline)return;
+    // No silent retries from a background/offline tab. A short real visibility
+    // or online transition can resume this one user action without polling.
+    await new Promise(resolve=>{
+      let timer;const finish=()=>{clearTimeout(timer);window.removeEventListener('online',check);document.removeEventListener('visibilitychange',check);resolve();};
+      const check=()=>{if(ready())finish();};
+      timer=setTimeout(finish,Math.min(8000,lookupRemaining(deadline,lookupBudgetMs)));
+      window.addEventListener('online',check);document.addEventListener('visibilitychange',check);check();
+    });
+  }
+  async function lookup(payload,{onRetry,stillCurrent=()=>true}={}) {
+    const deadline=Date.now()+lookupBudgetMs;
+    for(let attempt=1;attempt<=3;attempt++){
+      const started=Date.now();
+      try{
+        if(!stillCurrent())throw failure('Номер изменён.','LOOKUP_PHONE_CHANGED');
+        // One in-flight read. Authenticated POSTs carry the same generation,
+        // phone and proofs on retry; this function never calls order_submit.
+        const result=await post('order_lookup',payload,{timeoutMs:30000,lookupDeadline:deadline,lookupCurrent:stillCurrent});
+        if(!stillCurrent())throw failure('Номер изменён.','LOOKUP_PHONE_CHANGED');
+        if(result.success===false&&!result.seasonClosed&&result.code!=='SEASON_CLOSED'&&result.status!=='season_closed')
+          throw lookupFailure({code:result.code},'LOOKUP');
+        if(attempt>1)console.info('FLOWER_ORDER_LOOKUP_RECOVERED',JSON.stringify({attempt,elapsedMs:Date.now()-deadline+lookupBudgetMs}));
         return result;
-      } catch (error) {
-        const detail = error?.lookupStage ? error : lookupFailure(error, 'LOOKUP');
-        detail.lookupAttempt = attempt;
-        // Never log a phone, order proof, raw response, URL or exception text.
-        console.warn('FLOWER_ORDER_LOOKUP_FAILED', {stage:detail.lookupStage, code:detail.code,
-          httpStatus:detail.httpStatus, attempt, elapsedMs:Date.now()-started});
-        if (attempt === 2 || !lookupTemporary(detail)) throw detail;
-        if (typeof onRetry === 'function') onRetry();
-        await new Promise(resolve => setTimeout(resolve, 1000));
+      }catch(error){
+        const detail=error?.lookupStage?error:lookupFailure(error,'LOOKUP');
+        detail.lookupAttempt=attempt;
+        // Primitive string stays readable in exported WebKit/Chromium console logs.
+        console.warn('FLOWER_ORDER_LOOKUP_FAILED',JSON.stringify({stage:detail.lookupStage,code:detail.code,httpStatus:detail.httpStatus,attempt,elapsedMs:Date.now()-started}));
+        if(!stillCurrent())throw lookupFailure(failure('Номер изменён.','LOOKUP_PHONE_CHANGED'),'LOOKUP');
+        if(attempt===3||!lookupTemporary(detail)||Date.now()>=deadline)throw detail;
+        if(typeof onRetry==='function')onRetry();
+        await pauseLookupRetry(attempt===1?1000:2400,deadline);
+        if(document.hidden||navigator.onLine===false||Date.now()>=deadline)throw detail;
       }
     }
   }
@@ -2846,7 +2903,7 @@ document.addEventListener("keydown", (event) => {
   }
 
   if (event.key === "Escape") {
-    if (orderSending) return;
+    if (orderSending && !(dialog.id==="checkoutModal"&&activePhoneLookup)) return;
     event.preventDefault();
     closeTopDialogFromKeyboard(dialog);
     return;
@@ -4706,7 +4763,7 @@ document.getElementById("checkoutBtn").onclick = () => {
     void refreshCatalogAvailabilityInBackground();
     prepareCheckoutForOpen();
     // Only the first new-device bootstrap; same single-flight config as lookup.
-    if(ONLINE_ORDERS&&!window.FlowerOrders.checkoutGeneration())void window.FlowerOrders.getConfig().catch(()=>{});
+    if(ONLINE_ORDERS&&!window.FlowerOrders.checkoutGeneration())void window.FlowerOrders.getConfig({lookupDeadline:Date.now()+32000}).catch(()=>{});
     // Replace both panels in one frame. Do not leave an empty blurred backdrop
     // or briefly unlock scrolling between two full-screen windows.
     checkoutBox.classList.remove("modal-open-medium");
@@ -5114,6 +5171,12 @@ document.body.appendChild(blocker);
 }
 
 /* CREATE ORDER */
+let activePhoneLookup=null;
+function leaveReadOnlyCheckout(){
+  if(!activePhoneLookup)return false; // Preserve the existing lock on a submitted order.
+  activePhoneLookup=null;orderSending=false;document.getElementById('createOrderBtn')?.parentElement?.removeAttribute('aria-busy');resetCheckoutSubmitButton();return true;
+}
+
 
 document.getElementById("createOrderBtn").onclick = async () => {
   if (!ONLINE_ORDERS || orderSending) return;
@@ -5145,13 +5208,14 @@ document.getElementById("createOrderBtn").onclick = async () => {
 
   btn.classList.add("loading-btn");
   btn.disabled = true;
-  btn.setAttribute("aria-busy", "true");
+  btn.parentElement?.setAttribute("aria-busy", "true");
 
-  btn.innerHTML = '<div class="loading-spinner"></div>';
+  btn.textContent = "Проверяем номер…";
 
   const nameInput = document.getElementById("clientName");
 
   const phoneInput = document.getElementById("clientPhone");
+  const ticket={};activePhoneLookup=ticket;
 
   try {
     const normalizedPhone=normalizeComparablePhone(phone);
@@ -5159,9 +5223,11 @@ document.getElementById("createOrderBtn").onclick = async () => {
     const proofs = window.FlowerOrders.proofs(matching);
     // Поиск по телефону всегда доступен, полные карточки только по ключу.
     const data = await window.FlowerOrders.lookup({phone,orders:proofs,phoneAddonLookup:true}, {
-      onRetry: () => { btn.textContent = "Проверяем ещё раз…"; },
+      onRetry: () => { btn.textContent = "Проверяем номер…"; },
+      stillCurrent:()=>activePhoneLookup===ticket&&phoneInput.value.trim().replace(/\D/g,"")===phone,
     });
 
+    if(activePhoneLookup!==ticket)return;
     if (isSeasonClosedResponse(data)) {
       showCatalogSeasonClosed(true);
       return;
@@ -5271,13 +5337,14 @@ ${city ? `<div class="client-row">
       return;
     }
   } catch (err) {
+    if(activePhoneLookup!==ticket)return;
     const availabilityError = err?.code === "ORDER_AVAILABILITY_UNAVAILABLE" ||
       err?.code === "ORDER_AVAILABILITY_PAUSED";
     const safeCode = typeof err?.code === "string" && /^[A-Z][A-Z0-9_]{0,59}$/.test(err.code)
       ? err.code : "LOOKUP_RESULT_INVALID";
     const stage = err?.lookupStage === "CONFIG" ? "CONFIG" : "LOOKUP";
-    if (!availabilityError) console.warn("FLOWER_CHECKOUT_LOOKUP_FAILED", {stage, code:safeCode,
-      httpStatus:err?.httpStatus, attempt:err?.lookupAttempt || 1});
+    if (!availabilityError) console.warn("FLOWER_CHECKOUT_LOOKUP_FAILED", JSON.stringify({stage, code:safeCode,
+      httpStatus:err?.httpStatus, attempt:err?.lookupAttempt || 1}));
 
     orderSending = false;
     btn.classList.remove("loading-btn");
@@ -5297,13 +5364,15 @@ ${city ? `<div class="client-row">
       ? "Сервер каталога не обновлён. Заказ не отправлен."
       : safeCode === "LOOKUP_PHONE_CHANGED"
         ? "Номер изменён. Проверьте его и повторите."
-        : "Не удалось проверить номер. Корзина сохранена. Повторите ещё раз.";
+        : "Сейчас не удалось подтвердить номер. Заказ не отправлен, корзина сохранена. Попробуйте позже.";
     if (orderSubmitError) {
       orderSubmitError.textContent = message;
       orderSubmitError.hidden = false;
     }
     showToast("⚠️ " + message);
     return;
+  } finally {
+    if(activePhoneLookup===ticket){activePhoneLookup=null;btn.parentElement?.removeAttribute('aria-busy');}
   }
 
   orderMode = "normal";
@@ -5536,7 +5605,7 @@ function closeCartToCatalog(restorePosition = false) {
   });
 }
 function closeCheckoutToCatalog() {
-  if (orderSending || checkoutOpening) return;
+  if (checkoutOpening||(orderSending&&!leaveReadOnlyCheckout())) return;
   closeFlowerOverlay(checkoutModal, () => {
     checkoutModal.style.display = "none";
     unlockBody();
@@ -6766,6 +6835,31 @@ function renderSavedOrdersList() {
   paintedSavedList={orders:savedOrders,key};
 }
 
+// Animate only an explicit entrance from its visible launcher. Returning from a
+// chat, a receipt or a card keeps the existing immediate panel handoff.
+let savedOrdersEntrance=null;
+function animateFlowerLauncherPanel(panel,from) {
+  if(!from||!panel?.animate||window.matchMedia("(prefers-reduced-motion: reduce)").matches)return null;
+  const a=from,b=panel.getBoundingClientRect();
+  if(!a.width||!a.height||!b.width||!b.height)return null;
+  const dx=a.left+a.width/2-b.left-b.width/2, dy=a.top+a.height/2-b.top-b.height/2;
+  const scale=Math.min(1,a.width/b.width,a.height/b.height);
+  // Same 620 ms, per-segment easing and 65% overshoot as the cart's popupHeavy.
+  const ease="cubic-bezier(.22,1,.36,1)";
+  const anim=panel.animate([
+    {transform:`translate(${dx}px,${dy}px) scale(${scale})`,opacity:0,easing:ease},
+    {transform:"scale(1.025) translateY(-3px)",opacity:1,offset:.65,easing:ease},
+    {transform:"scale(1) translateY(0)",opacity:1}
+  ],{duration:620});
+  return anim;
+}
+function animateSavedOrdersFrom(modal,origin) {
+  if(!origin?.isConnected)return;
+  const anim=animateFlowerLauncherPanel(modal.querySelector(".saved-orders-box"),origin.getBoundingClientRect());
+  if(!anim)return;
+  savedOrdersEntrance=anim;
+  anim.onfinish=anim.oncancel=()=>{if(savedOrdersEntrance===anim)savedOrdersEntrance=null;};
+}
 function openSavedOrders(options={}) {
   if(ONLINE_ORDERS&&window.FlowerOrders.clientCacheRetired())return;
   renderSavedOrdersList();
@@ -6774,12 +6868,15 @@ function openSavedOrders(options={}) {
   modal.style.display = "flex";
   modal.setAttribute("aria-hidden", "false");
   lockBody();
+  if(options.origin?.isConnected)dialogFocusReturn.set(modal,options.origin);
+  animateSavedOrdersFrom(modal,options.origin);
   if (options.skipRefresh!==true) requestAnimationFrame(()=>setTimeout(()=>{
     if(!window.flowerChatSummariesFresh_?.())void window.refreshChatSummaries_?.();
   },0));
 }
 
 function closeSavedOrders() {
+  savedOrdersEntrance?.cancel();
   const modal = document.getElementById("savedOrdersModal");
   cancelFlowerOverlayExit(modal);
   modal.style.display = "none";
@@ -6974,8 +7071,10 @@ function closeSavedOrderCard() {
   openSavedOrders();
 }
 
-document.getElementById("savedOrdersBanner").addEventListener("click", () =>
-  window.FlowerUI.afterPanelPress(document.getElementById("savedOrdersBanner"), openSavedOrders));
+document.getElementById("savedOrdersBanner").addEventListener("click", event => {
+  const origin=event.currentTarget;
+  window.FlowerUI.afterPanelPress(origin,()=>openSavedOrders({origin}));
+});
 
 const savedOrdersModalElement = document.getElementById("savedOrdersModal");
 const closeSavedOrdersButton = document.getElementById("closeSavedOrdersBtn");
@@ -7448,7 +7547,7 @@ const infoToggle = document.getElementById("infoToggle");
 infoToggle.addEventListener("click", () => {
   infoToggle.classList.remove("info-tag-attention");
   window.FlowerUI.afterPanelPress(infoToggle, () => {
-    if (!document.getElementById("flowerDataDialog").open) window.FlowerUI.openData();
+    if (!document.getElementById("flowerDataDialog").open) window.FlowerUI.openData(infoToggle);
   });
 });
 
@@ -7593,8 +7692,8 @@ function showOrderSelectModal() {
 document.getElementById("cartBackBtn").onclick = () => closeCartToCatalog(true);
 
 document.getElementById("checkoutBackBtn").onclick = () => {
-  if (orderSending || checkoutOpening || !isDialogVisible(checkoutModal) ||
-      checkoutModal.classList.contains("flower-overlay-closing")) return;
+  if (checkoutOpening || !isDialogVisible(checkoutModal) ||
+      checkoutModal.classList.contains("flower-overlay-closing") || (orderSending&&!leaveReadOnlyCheckout())) return;
   // The destination is another modal: swap synchronously, keep the body locked.
   cartBox.classList.remove("modal-open-heavy", "modal-open-medium");
   checkoutModal.style.display = "none";
@@ -8314,9 +8413,10 @@ document.addEventListener("click", (e) => {
     const rows=transport.mergeMessages(before,[chatFacts(owner).rows.get(message.messageId)]);
     // Text may already be durably accepted on the VPS and waiting for Sheets.
     // Structured facts come from Sheets. Paint either event without rereading.
-    renderHistory(current,rows);
     const sending=chatOutbox.get(id);
-    if(message.sender==='client'&&sending?.access.chatToken===current.access.chatToken&&
+    const pendingAck=message.type==='text'&&sending?.inFlightMessageId===message.clientMessageId&&confirmedOutboxRow(message,readPendingChat(id),id);
+    renderHistory(current,rows);
+    if(pendingAck&&sending?.access.chatToken===current.access.chatToken&&
        sending.inFlightMessageId===message.clientMessageId){
       sending.inFlightMessageId=null;sending.sendAttempt=(sending.sendAttempt||0)+1;
       sending.busy=false;sending.retryDelay=0;chatOutbox.delete(id);
@@ -9133,7 +9233,28 @@ document.addEventListener("click", (e) => {
     updateTools();
   }).observe(info,{attributes:true,attributeFilter:['open']});
 
-  const CHAT_AUTOMATIC_ATTEMPTS=4;
+  // Four deliveries maximum, not a poller. Fast failures try at 0, 3, 45 and 315 seconds.
+  const CHAT_AUTOMATIC_ATTEMPTS=4, CHAT_RETRY_STEPS=[3000,42000,270000];
+  const rejectedSendCodes=new Set(['FILE_TOO_LARGE','FILE_TYPE_NOT_SUPPORTED','ATTACHMENT_LIMIT',
+    'ATTACHMENTS_DISABLED','MESSAGE_CONFLICT','SEND_REJECTED']);
+  function matchesChatFileMeta(file,meta){
+    if(!file||!meta||typeof meta.attachmentId!=='string'||!meta.attachmentId||
+      file.mime!==meta.mime||typeof meta.fileName!=='string'||!Number.isSafeInteger(meta.sizeBytes))return false;
+    const raw=file.base64,bytes=raw.length/4*3-(raw.endsWith('==')?2:raw.endsWith('=')?1:0);
+    if(bytes<=0||meta.sizeBytes!==bytes)return false;
+    // Flower Chat3 attachment canon (PB core): sanitized base, max 110 characters, suffix from MIME.
+    const stem=String(file.fileName||'Чек').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').replace(/\.[^.]+$/,'').trim().slice(0,110)||'Чек';
+    const suffixes={'image/jpeg':['.jpg','.jpeg'],'image/png':['.png'],'image/webp':['.webp'],'application/pdf':['.pdf']};
+    return Boolean(suffixes[file.mime]?.some(ext=>meta.fileName===stem+ext)||
+      (!api.nativeAuthority()&&meta.fileName===file.fileName));
+  }
+  function confirmedOutboxRow(message,pending,id,direct=false){
+    return Boolean(message&&pending&&!message.provisional&&message.orderId===id&&message.seasonId===api.seasonId&&
+      message.sender==='client'&&typeof message.messageId==='string'&&message.messageId&&
+      message.clientMessageId===pending.clientMessageId&&message.text===pending.text&&
+      (pending.attachment?direct&&message.type==='attachment'&&matchesChatFileMeta(pending.attachment,message.attachment):
+        message.type==='text'&&!message.attachment));
+  }
   const pendingKey=id=>api.checkoutScopedKey('flowerOnlinePendingChatV1:'+id);
   function readPendingChats(id) {
     if(api.clientChatClosed())return [];
@@ -9154,7 +9275,10 @@ document.addEventListener("click", (e) => {
       if (!pending.text&&!pending.attachment) return {invalid:true};
       const retryFailures=Number.isSafeInteger(value.retryFailures)&&value.retryFailures>0
         ?Math.min(value.retryFailures,CHAT_AUTOMATIC_ATTEMPTS):0;
-      return {...pending,createdAt:value.createdAt||'',retryFailures};
+      return {...pending,createdAt:value.createdAt||'',retryFailures,
+        retryAt:Number.isSafeInteger(value.retryAt)&&value.retryAt>0?value.retryAt:0,
+        usedReconnect:value.usedReconnect===true,ownerBirth:typeof value.ownerBirth==='string'?value.ownerBirth:'',
+        rejected:rejectedSendCodes.has(value.rejected)?value.rejected:''};
       });
     } catch { return [{invalid:true}]; }
   }
@@ -10038,16 +10162,20 @@ document.addEventListener("click", (e) => {
     {
       for(const pending of readPendingChats(current.access.orderId)){
         if(pending.invalid)continue;
-        const confirmed=rows.find(message=>message.sender==='client'&&message.clientMessageId===pending.clientMessageId);
+        const confirmed=rows.find(message=>confirmedOutboxRow(message,pending,current.access.orderId));
         if(confirmed){
           rememberSentAttachment(current,confirmed,pending);
           removePendingChat(current.access.orderId,pending.clientMessageId);
+        }else if(pending.attachment&&rows.some(row=>confirmedOutboxRow(row,pending,current.access.orderId,true))){
+          // This is a real server row, so do not paint another copy. Metadata from history/SSE
+          // is not a receipt for the exact submitted binary; retain the durable payload for replay.
+          continue;
         }else{
           const messageId='pending_'+pending.clientMessageId,file=pending.attachment;
           rows=[...rows,{sender:'client',type:file?'attachment':'text',text:pending.text,
             messageId,createdAt:pending.createdAt||current.pendingAt||new Date().toISOString(),
             attachment:file?{attachmentId:messageId,mime:file.mime,fileName:file.fileName}:null,
-            localFile:file,pendingDelivery:pending.retryFailures>=CHAT_AUTOMATIC_ATTEMPTS?'Не подтверждено':'…'}];
+            localFile:file,pendingDelivery:pending.rejected?'Не отправлено':pending.retryFailures>=CHAT_AUTOMATIC_ATTEMPTS&&current.inFlightMessageId!==pending.clientMessageId?'Не подтверждено':'…'}];
         }
       }
     }
@@ -10454,14 +10582,37 @@ document.addEventListener("click", (e) => {
     showChatError('Нет подтверждения отправки. Сообщение сохранено на этом устройстве.',
       ()=>{if(session===current)void drainChat(current,true);});
   }
+  function updateChatPending(id,messageId,changes){
+    const rows=readPendingChats(id),index=rows.findIndex(row=>row.clientMessageId===messageId);
+    if(index<0)return null;
+    const updated={...rows[index],...changes};
+    rows[index]=updated;writePendingChats(id,rows);return updated;
+  }
+  function showRejectedChat(current,pending){
+    if(session!==current)return;
+    const file=Boolean(pending.attachment),id=current.access.orderId;
+    const reasons={FILE_TOO_LARGE:'Файл слишком большой.',FILE_TYPE_NOT_SUPPORTED:'Этот формат файла не поддерживается.',
+      ATTACHMENT_LIMIT:'Достигнут лимит вложений.',ATTACHMENTS_DISABLED:'Вложения сейчас недоступны.',
+      MESSAGE_CONFLICT:'Сервис не подтвердил содержимое сообщения.'};
+    showChatError((reasons[pending.rejected]||'Сервис отклонил сообщение.')+
+      (file?' Выберите другое вложение.':' Проверьте текст перед новой отправкой.'),()=>{
+      if(session!==current||readPendingChat(id)?.clientMessageId!==pending.clientMessageId)return;
+      if(pending.text&&input.value.trim()){showChatError('Сначала сохраните набранный текст.');return;}
+      removePendingChat(id,pending.clientMessageId);
+      if(pending.text)input.value=pending.text;
+      renderHistory(current,current.initialHistory||[]);configureComposer(current);
+      showChatError(file?'Выберите файл заново или отправьте текст.':'Проверьте текст и отправьте его сами.');queueChatDrain(current,0);
+    });
+  }
   function queueChatDrain(current,delay){
     const id=current.access.orderId,worker=chatOutbox.get(id),pending=readPendingChat(id);
     if(!current.canCompose||current.receiptPending||current.warning||current.startChoice||current.detailsPending||worker?.busy||worker?.drainTimer||
        getOrder(id)?.chatToken!==current.access.chatToken||!pending||pending.invalid)return;
+    if(pending.rejected){showRejectedChat(current,pending);return;}
     if(pending.retryFailures>=CHAT_AUTOMATIC_ATTEMPTS){showPausedChat(current);return;}
     chatOutbox.set(id,current);
     if(document.hidden||navigator.onLine===false)return;
-    current.drainTimer=setTimeout(()=>{current.drainTimer=null;void drainChat(current);},delay);
+    current.drainTimer=setTimeout(()=>{current.drainTimer=null;void drainChat(current);},Math.max(delay,Math.min(270000,pending.retryAt-Date.now())));
   }
   async function drainChat(current,manual=false,renderedId=null){
     const id=current.access.orderId,worker=chatOutbox.get(id);
@@ -10474,9 +10625,19 @@ document.addEventListener("click", (e) => {
     }
     const pending=readPendingChat(id);
     if(!pending||pending.invalid){if(worker===current)chatOutbox.delete(id);return;}
+    if(pending.rejected){showRejectedChat(current,pending);return;}
+    if(pending.ownerBirth&&pending.ownerBirth!==before.createdAt)return;
     if(!manual&&pending.retryFailures>=CHAT_AUTOMATIC_ATTEMPTS){showPausedChat(current);return;}
+    if(!manual&&pending.retryAt>Date.now()){queueChatDrain(current,0);return;}
     if(navigator.onLine===false){queueChatDrain(current,0);return;}
-    const {retryFailures,...wirePending}=pending;
+    const count=Math.min(CHAT_AUTOMATIC_ATTEMPTS,pending.retryFailures+1);
+    try{
+      if(!updateChatPending(id,pending.clientMessageId,{retryFailures:count,
+        retryAt:Date.now()+(CHAT_RETRY_STEPS[count-1]||0)}))return;
+    }catch{showPausedChat(current);return;}
+    // Build the wire object explicitly: local retry state and identity never leave the device.
+    const wirePending={clientMessageId:pending.clientMessageId,text:pending.text,createdAt:pending.createdAt,
+      ...(pending.attachment?{attachment:pending.attachment}:{})};
     // С момента отправки поздний ответ более раннего чтения не может
     // перезаписать историю, подтверждённую отправкой сообщения.
     current.historyEpoch++;
@@ -10486,7 +10647,7 @@ document.addEventListener("click", (e) => {
     current.lastActivityAt=Date.now();
     current.busy=true;configureComposer(current);
     const attempt=(current.sendAttempt||0)+1;current.sendAttempt=attempt;
-    let retryDelay=0,permanent=false;
+    let permanent=false;
     try {
       current.inFlightMessageId=pending.clientMessageId;current.pendingAt=new Date().toISOString();
       if(session===current&&renderedId!==pending.clientMessageId)renderHistory(current,current.initialHistory||[]);
@@ -10495,8 +10656,7 @@ document.addEventListener("click", (e) => {
          watch.access.chatToken===current.access.chatToken&&watch.stop.sendText){
         const fast=await watch.stop.sendText(id,pending.clientMessageId,pending.text);
         const message=fast?.message;
-        if(fast?.success===true&&message?.orderId===id&&message.seasonId===api.seasonId&&
-           message.sender==='client'&&message.type==='text'&&message.clientMessageId===pending.clientMessageId){
+        if(fast?.success===true&&confirmedOutboxRow(message,pending,id)){
           // PocketBase's committed queue is the safety net if this tab closes.
           // Archive immediately using the same immutable clientMessageId,
           // without making the composer or next message wait for Google.
@@ -10517,7 +10677,7 @@ document.addEventListener("click", (e) => {
       const {base,body}=historyPayload(current.access);
       const result=belongs({...await api.post('chat_send',{...wirePending,...body},{foreground:session===current&&!document.hidden&&(manual||renderedId===pending.clientMessageId)}),_historyBase:base},current.access);
       if(current.sendAttempt!==attempt)return;
-      if (result.message?.orderId!==current.access.orderId||result.message.clientMessageId!==pending.clientMessageId)
+      if (!confirmedOutboxRow(result.message,pending,id,true))
         throw new Error('Не получено подтверждение отправки.');
       rememberSentAttachment(current,result.message,pending);
       removePendingChat(current.access.orderId,pending.clientMessageId);
@@ -10537,32 +10697,23 @@ document.addEventListener("click", (e) => {
       if(current.sendAttempt!==attempt)return;
       if(error?.code==='ORDER_NOT_FOUND'&&forgetConfirmedDeletedOrder(before)){permanent=true;return;}
       if(error?.code==='CHAT_ACCESS_DENIED'){permanent=true;rejectChatAccess(current,before);return;}
-      if(['FILE_TOO_LARGE','FILE_TYPE_NOT_SUPPORTED','ATTACHMENT_LIMIT','ATTACHMENTS_DISABLED','MESSAGE_CONFLICT'].includes(error?.code)){
+      const http=Number(error?.httpStatus)||0;
+      const transient=http?[408,425,429].includes(http)||http>=500:api.isTemporaryReadFailure(error);
+      if(rejectedSendCodes.has(error?.code)||(!transient&&http>=400&&http<500)){
         permanent=true;
-        if(session===current){
-          showChatError(errorText(error),()=>{
-            // Explicitly remove the definitively rejected file so a replacement can be chosen.
-            // Preserve any unsent text; do not silently discard the outbox.
-            if(session!==current)return;
-            const rejected=readPendingChats(id).find(row=>row.clientMessageId===pending.clientMessageId);
-            if(!rejected)return;
-            if(rejected.text&&input.value.trim()){
-              showChatError('Сначала сохраните набранный текст, затем повторите исправление.');return;
-            }
-            removePendingChat(id,pending.clientMessageId);
-            if(rejected.text)input.value=rejected.text;
-            renderHistory(current,current.initialHistory||[]);configureComposer(current);
-            showChatError('Выберите файл заново или отправьте текст.');queueChatDrain(current,0);
-          });
-        }
-        return;
+        const code=rejectedSendCodes.has(error.code)?error.code:'SEND_REJECTED';
+        try{updateChatPending(id,pending.clientMessageId,{rejected:code});}catch{}
+        showRejectedChat(current,{...pending,rejected:code});return;
       }
-      const rows=readPendingChats(id),index=rows.findIndex(row=>row.clientMessageId===pending.clientMessageId);
-      if(index<0)return;
-      const failures=Math.min(CHAT_AUTOMATIC_ATTEMPTS,Math.max(retryFailures,rows[index].retryFailures||0)+1);
-      rows[index]={...rows[index],retryFailures:failures};
-      try {writePendingChats(id,rows);} catch {permanent=true;showPausedChat(current);return;}
-      retryDelay=Math.min(30000,3000*2**(failures-1));
+      // No new ID, no confirmation on error. Reservation was saved before the POST,
+      // so losing the page in flight cannot replenish the automatic attempt budget.
+      const remaining=readPendingChat(id);
+      if(remaining?.clientMessageId!==pending.clientMessageId)return;
+      if(!transient){
+        try{updateChatPending(id,pending.clientMessageId,{retryFailures:CHAT_AUTOMATIC_ATTEMPTS,retryAt:0});}
+        catch{permanent=true;}
+        showPausedChat(current);
+      }
     } finally {
       if(current.sendAttempt===attempt){
         current.inFlightMessageId=null;current.busy=false;
@@ -10573,7 +10724,7 @@ document.addEventListener("click", (e) => {
           void maybeShowChatPush(current);
         }
         const next=session?.access.orderId===id&&session.access.chatToken===current.access.chatToken?session:current;
-        if(!permanent)queueChatDrain(next,retryDelay);
+        if(!permanent)queueChatDrain(next,0);
       }
     }
   }
@@ -10587,7 +10738,7 @@ document.addEventListener("click", (e) => {
     if(readPendingChat(current.access.orderId)?.invalid)return;
     let renderedId=null;
     try{
-      const pending={clientMessageId:api.requestId(),text,createdAt:new Date().toISOString()};
+      const pending={clientMessageId:api.requestId(),text,createdAt:new Date().toISOString(),ownerBirth:getOrder(current.access.orderId)?.createdAt||''};
       if(file)pending.attachment=file;
       if(session!==current)return;
       writePendingChats(current.access.orderId,[...readPendingChats(current.access.orderId),pending]);
@@ -10607,7 +10758,35 @@ document.addEventListener("click", (e) => {
     if(session?.preparingFile)configureComposer(session);
   });
   input.addEventListener('blur',()=>{if(session)void maybeShowChatPush(session);});
-  function resume() {
+  // Only on startup/first foreground; inspect scoped keys, never all histories, never poll.
+  // Legacy outboxes without birth evidence retain their existing explicit-open behavior.
+  let startupOutboxChecked=false;
+  function recoverStartupOutbox(){
+    if(startupOutboxChecked||document.hidden||api.clientChatClosed())return;
+    startupOutboxChecked=true;
+    try{
+      for(let n=0;n<localStorage.length;n++){
+        const key=localStorage.key(n),match=/^flowerOnlinePendingChatV1:(#[0-9]+)/.exec(key||'');
+        if(!match||key!==pendingKey(match[1]))continue;
+        const id=match[1],owner=getOrder(id),access=api.proof(owner);
+        if(!access||owner.syncState==='unavailable'||owner.chatActive!==true||chatOutbox.has(id)||session?.access.orderId===id)continue;
+        const head=readPendingChat(id);
+        if(!head||head.invalid||head.rejected||head.retryFailures>=CHAT_AUTOMATIC_ATTEMPTS||
+          !head.ownerBirth||head.ownerBirth!==owner.createdAt)continue;
+        queueChatDrain({access,active:true,canCompose:true,historyEpoch:0},0);
+      }
+    }catch{/* Storage unavailable: never invent a message or send an untracked retry. */}
+  }
+  function wakeChatConnection(current){
+    const id=current.access.orderId,worker=chatOutbox.get(id),head=readPendingChat(id);
+    if(!head||head.invalid||head.rejected||worker?.busy||head.usedReconnect||
+      head.retryFailures===0||head.retryFailures>=CHAT_AUTOMATIC_ATTEMPTS||head.retryAt<=Date.now())return;
+    try{
+      updateChatPending(id,head.clientMessageId,{usedReconnect:true,retryAt:0});
+      if(worker?.drainTimer){clearTimeout(worker.drainTimer);worker.drainTimer=null;}
+    }catch{/* Keep the persisted deadline if writing fails. */}
+  }
+  function resume(event) {
     if (!document.hidden) pushKeyCheckedAt = null;
     syncRealtimeWatches();
     if (document.hidden) {
@@ -10621,7 +10800,11 @@ document.addEventListener("click", (e) => {
       for(const watch of realtimeWatches.values()){watch.synced=false;watch.summaryKnown=false;watch.pendingTextsPulled=false;}
       return;
     }
+    recoverStartupOutbox();
     const current=session&&!session.warning?session:null;
+    if(event?.type==='online'&&navigator.onLine!==false){
+      for(const waiting of new Set([current,...chatOutbox.values()]))if(waiting)wakeChatConnection(waiting);
+    }
     if(current){
       const watch=healthyChatWatch(current.access);
       if(watch){watch.synced=false;watch.pendingTextsPulled=false;}
@@ -10757,6 +10940,7 @@ document.addEventListener("click", (e) => {
   updateTools();renderSavedOrdersSummary();void refreshSummaries();syncRealtimeWatches();
   // A retired/closed page must still learn about a new generation once on open.
   if(api.clientChatClosed()&&(savedOrders.length||api.clientCacheRetired()))void api.getConfig().catch(()=>{});
+  setTimeout(recoverStartupOutbox,0);
   queueMicrotask(openNotificationChat);
 })();
 ;

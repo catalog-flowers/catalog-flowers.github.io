@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-CBLykTlOV+hlnSdIJnXdHIx32HN9PyK66kSuqx0C+sQ='; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src https://botanical-book-gateway.asahi-higashi.chatgpt.site; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#f3f0e2"><meta name="robots" content="noindex,nofollow"><meta name="flower-book-api" content="https://botanical-book-gateway.asahi-higashi.chatgpt.site/book-api/">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-YrLTbzW0zCQOXBLRVUE+eDO92M98Dv/4mRnPOWqw1dc='; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src https://botanical-book-gateway.asahi-higashi.chatgpt.site; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#f3f0e2"><meta name="robots" content="noindex,nofollow"><meta name="flower-book-api" content="https://botanical-book-gateway.asahi-higashi.chatgpt.site/book-api/">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="ru_RU">
 <meta property="og:title" content="Запись на выдачу · Каталог цветов">
@@ -246,12 +246,12 @@ THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
   const refreshCode=code=>['BOOK_REFRESH','BOOK_PROOF_REQUIRED','BOOK_ORDERS_CHANGED'].includes(code);
   const retryable=({code,status}={})=>code==='BOOK_NETWORK'||code==='BOOK_SOURCE'&&(!status||[200,500,502,503,504].includes(status));
   const shortWait=()=>new Promise(resolve=>setTimeout(resolve,450+Math.floor(Math.random()*250)));
-  async function api(action,payload){
+  async function api(action,payload,timeout=14500){
     if(!endpoint)throw bookError('BOOK_CLOSED');
     let response;
     try {
       response=await fetch(new URL(action,endpoint),{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',
-        headers:{'content-type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(14500)});
+        headers:{'content-type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(timeout)});
     }catch{throw bookError('BOOK_NETWORK');}
     const result=await response.json().catch(()=>null);
     if(!response.ok||result?.success!==true)throw bookError(result?.code||(response.status>=500||response.ok?'BOOK_SOURCE':'BOOK_INVALID'),response.status);
@@ -313,7 +313,7 @@ THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
       e.preventDefault();
       if(!normalize(state.phone)){state.error='Введите 10 цифр номера телефона.';draw();$('#phone')?.setAttribute('aria-invalid','true');$('#phone')?.focus();return;}
       void run('Проверяем заказы',async()=>{
-        Object.assign(state,await lookupOrders());
+        Object.assign(state,await lookupOrders(true));
         state.selected=new Set(state.orders.filter(o=>o.bookable).map(o=>o.ref));
         state.step=state.visits.length&&!state.selected.size?2:1;
         if(state.open&&state.selected.size)await optionsOrRefresh();
@@ -335,10 +335,21 @@ THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
     c.append(text('p','Если дата или время неверны, свяжитесь с организатором выдачи.','note-change'));view.append(c);
   }
   function forgetCalendar(){state.calendar=null;state.intent=null;state.date=null;state.time=null;}
-  async function lookupOrders(){
+  async function lookupOrders(recoverInitial=false){
     const phone=normalize(state.phone),proofs=loadProofs(phone);
     if(!phone)throw bookError('BOOK_INVALID');
-    const result=await api('lookup',{phone,proofs});
+    const payload={phone,proofs},start=performance.now();
+    let result;
+    try{result=await api('lookup',payload);}
+    catch(error){
+      // Initial user lookup only: one bounded repeat of the same read, never a booking.
+      const transient=error?.code==='BOOK_NETWORK'||error?.code==='BOOK_SOURCE'&&[502,503,504].includes(error.status);
+      if(!recoverInitial||!transient||navigator.onLine===false||document.hidden)throw error;
+      await shortWait();
+      const left=Math.floor(20500-(performance.now()-start));
+      if(left<1000||navigator.onLine===false||document.hidden)throw error;
+      result=await api('lookup',payload,Math.min(14500,left));
+    }
     const orders=cleanOrders(result.orders),visits=cleanVisits(result.visits);
     if(typeof result.session!=='string'||!result.session||!orders.length)throw bookError('BOOK_PROOF_REQUIRED');
     return {session:result.session,proofs,orders,visits,open:result.open===true};

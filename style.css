@@ -9783,6 +9783,15 @@ body:has(#loadingScreen.is-finishing) .logo-flower {
     0 18px 45px #43533c25;
 }
 
+/* Mobile: reuse the porcelain rim and shadow instead of blurring the panel again. */
+@media (any-pointer: coarse) and (max-width: 600px),
+       (any-pointer: coarse) and (max-height: 600px) {
+  #savedOrdersModal .saved-orders-box {
+    box-shadow: none;
+    border-image: url("./flower/saved-orders-frame.png") 132 / 132px / 96px stretch;
+  }
+}
+
 /* Заголовок — Rose Graphite */
 
 #savedOrdersModal .saved-orders-header h2 {

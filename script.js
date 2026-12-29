@@ -5174,7 +5174,7 @@ document.body.appendChild(blocker);
 let activePhoneLookup=null;
 function leaveReadOnlyCheckout(){
   if(!activePhoneLookup)return false; // Preserve the existing lock on a submitted order.
-  activePhoneLookup=null;orderSending=false;document.getElementById('createOrderBtn')?.parentElement?.removeAttribute('aria-busy');resetCheckoutSubmitButton();return true;
+  activePhoneLookup=null;orderSending=false;resetCheckoutSubmitButton();return true;
 }
 
 
@@ -5208,9 +5208,9 @@ document.getElementById("createOrderBtn").onclick = async () => {
 
   btn.classList.add("loading-btn");
   btn.disabled = true;
-  btn.parentElement?.setAttribute("aria-busy", "true");
+  btn.setAttribute("aria-busy", "true");
 
-  btn.textContent = "Проверяем номер…";
+  btn.innerHTML = '<div class="loading-spinner"></div>';
 
   const nameInput = document.getElementById("clientName");
 
@@ -5223,7 +5223,6 @@ document.getElementById("createOrderBtn").onclick = async () => {
     const proofs = window.FlowerOrders.proofs(matching);
     // Поиск по телефону всегда доступен, полные карточки только по ключу.
     const data = await window.FlowerOrders.lookup({phone,orders:proofs,phoneAddonLookup:true}, {
-      onRetry: () => { btn.textContent = "Проверяем номер…"; },
       stillCurrent:()=>activePhoneLookup===ticket&&phoneInput.value.trim().replace(/\D/g,"")===phone,
     });
 
@@ -5372,7 +5371,7 @@ ${city ? `<div class="client-row">
     showToast("⚠️ " + message);
     return;
   } finally {
-    if(activePhoneLookup===ticket){activePhoneLookup=null;btn.parentElement?.removeAttribute('aria-busy');}
+    if(activePhoneLookup===ticket)activePhoneLookup=null;
   }
 
   orderMode = "normal";

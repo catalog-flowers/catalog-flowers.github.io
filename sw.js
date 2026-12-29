@@ -191,6 +191,29 @@ self.addEventListener('push', event=>{
     tag:payload.tag,renotify:false,data:{orderId:payload.orderId},
   }),payload.messageId&&payload.orderId+':'+payload.messageId));
 });
+// Botanical notification navigation v1: negotiate before committing, so a late
+// reply from a suspended/old page cannot also trigger a second navigation.
+function routeFlowerNotification(client,orderId) {
+  if(typeof MessageChannel!=='function'||typeof client?.postMessage!=='function')return Promise.resolve(false);
+  return new Promise(resolve=>{
+    const channel=new MessageChannel(),port=channel.port1;
+    let decided=false;
+    const finish=accepted=>{
+      if(decided)return;
+      decided=true;clearTimeout(timer);
+      if(accepted){
+        try{port.postMessage({type:'flower-notification-open',version:1,orderId});}
+        catch{accepted=false;}
+      }
+      port.close();resolve(accepted);
+    };
+    const timer=setTimeout(()=>finish(false),1800);
+    port.onmessage=event=>finish(event.data?.type==='flower-notification-ready'&&
+      event.data.version===1&&event.data.orderId===orderId);
+    try{client.postMessage({type:'flower-notification-prepare',version:1,orderId},[channel.port2]);}
+    catch{channel.port2.close();finish(false);}
+  });
+}
 self.addEventListener('notificationclick',event=>{
   const id=event.notification.data?.orderId;
   if(!isPushOrderId(id))return;
@@ -200,13 +223,24 @@ self.addEventListener('notificationclick',event=>{
   event.waitUntil((async()=>{
     const indexPath=new URL('index.html',url).pathname;
     const windows=await self.clients.matchAll({type:'window',includeUncontrolled:true}).catch(()=>[]);
-    const catalog=windows.find(client=>{
+    const candidates=windows.filter(client=>{
       const current=new URL(client.url);
       return current.origin===url.origin&&(current.pathname===url.pathname||current.pathname===indexPath);
     });
-    const target=typeof catalog?.navigate==='function' ? await catalog.navigate(url.href).catch(()=>null) : null;
-    if(target)await target.focus().catch(()=>undefined);
-    else await self.clients.openWindow(url.href);
+    // Prefer the foreground catalogue when there is more than one instance.
+    // matchAll order already preserves focus recency among equivalent windows.
+    const catalog=candidates.find(client=>client.focused)||
+      candidates.find(client=>client.visibilityState==='visible')||candidates[0];
+    if(catalog){
+      const focused=typeof catalog.focus==='function'?await catalog.focus().catch(()=>null):null;
+      if(await routeFlowerNotification(focused||catalog,id))return;
+      // No new-protocol acknowledgement: use the existing URL deep link for
+      // an older build, an uncontrolled/suspended page, or a failed channel.
+      // The prepare message cannot open a chat by itself.
+      const target=typeof catalog.navigate==='function' ? await catalog.navigate(url.href).catch(()=>null) : null;
+      if(target){await target.focus().catch(()=>undefined);return;}
+    }
+    await self.clients.openWindow(url.href);
   })());
 });
 

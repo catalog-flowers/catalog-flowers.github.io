@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-wvoxYIfq0wjtKv95Yp1Z4RhMs48lxG3KUKQns0fjSSs='; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src https://botanical-book-gateway.asahi-higashi.chatgpt.site; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#f3f0e2"><meta name="robots" content="noindex,nofollow"><meta name="flower-book-api" content="https://botanical-book-gateway.asahi-higashi.chatgpt.site/book-api/">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-CBLykTlOV+hlnSdIJnXdHIx32HN9PyK66kSuqx0C+sQ='; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src https://botanical-book-gateway.asahi-higashi.chatgpt.site; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#f3f0e2"><meta name="robots" content="noindex,nofollow"><meta name="flower-book-api" content="https://botanical-book-gateway.asahi-higashi.chatgpt.site/book-api/">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="ru_RU">
 <meta property="og:title" content="Запись на выдачу · Каталог цветов">
@@ -260,7 +260,8 @@ THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
   function message(code){
     return ({
       BOOK_CLOSED:'Запись пока закрыта.',
-      BOOK_PROOF_REQUIRED:'Не удалось подтвердить заказ. Откройте запись в том браузере, где сохранена карточка заказа, или свяжитесь с организатором выдачи.',
+      BOOK_PROOF_REQUIRED:'Не удалось подтвердить запись. Проверьте номер телефона и попробуйте ещё раз.',
+      BOOK_NO_ELIGIBLE:'Для этого номера не найдено доступных заказов на самовывоз. Проверьте телефон или свяжитесь с организатором.',
       BOOK_SOURCE:'Не удалось сверить данные. Попробуйте чуть позже.',
       BOOK_RATE:'Слишком много попыток. Попробуйте чуть позже.',
       BOOK_REFRESH:'Время могло измениться. Проверьте доступные варианты и подтвердите ещё раз.',

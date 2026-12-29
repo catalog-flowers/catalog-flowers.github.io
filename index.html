@@ -19,6 +19,15 @@
 /* Botanical Universal Adaptive 1.0 — choose density before first paint.
    Re-evaluate only on a material width change (rotation/window resize), not keyboard height changes. */
 (function () {
+  // A normal reload starts a new catalogue visit. Do not change back/forward or chat deep links.
+  if ('scrollRestoration' in history && performance.getEntriesByType('navigation')[0]?.type === 'reload' &&
+      !location.hash && !new URLSearchParams(location.search).has('chat')) {
+    var previousScrollMode = history.scrollRestoration;
+    history.scrollRestoration = 'manual';
+    addEventListener('pageshow', function () {
+      requestAnimationFrame(function () { history.scrollRestoration = previousScrollMode; });
+    }, {once:true});
+  }
   var root = document.documentElement;
   var lastWidth = 0;
   var forced = new URLSearchParams(location.search).get('density');
@@ -1222,7 +1231,7 @@ body:has(.header.season-closed) #flowerMiniCart { display: none !important; }
 
 <script>
 if (!window.__flowerBrowserBlocked) {
-  document.write('<script src="./script.js?v=botanical-rc-2027-02"><\/script>');
+  document.write('<script src="./script.js?v=botanical-rc-2027-03-pickup1"><\/script>');
 }
 </script>
 

@@ -746,22 +746,6 @@ function flowerPhotoFallback(img, original, placeholder) {
       loader.onerror = () => { if (generation === popupPhotoGeneration) popupPhotoLoader = null; };
       loader.src = medium;
     }
-    const displayPhoto = flowerPhotoVariants(original)?.medium || original;
-    const canOpenOriginal = displayPhoto !== thumb && /^https:\/\//.test(displayPhoto);
-    image.tabIndex = canOpenOriginal ? 0 : -1;
-    image.classList.toggle('flower-photo-original-link', canOpenOriginal);
-    if (canOpenOriginal) {
-      image.setAttribute('role', 'button');
-      image.setAttribute('aria-label', product.title + (flowerPhotoVariants(original) ? ' — открыть фотографию' : ' — открыть оригинал фотографии'));
-      image.title = flowerPhotoVariants(original) ? 'Открыть фотографию' : 'Открыть оригинал фотографии';
-      image.onclick = () => window.open(displayPhoto, '_blank', 'noopener,noreferrer');
-      image.onkeydown = event => {
-        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); image.onclick(); }
-      };
-    } else {
-      image.removeAttribute('role'); image.removeAttribute('aria-label'); image.removeAttribute('title');
-      image.onclick = image.onkeydown = null;
-    }
     syncPurchase();
     purchaseObserver = new MutationObserver(syncPurchase);
     purchaseObserver.observe(card.querySelector('.product-right'), { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['disabled', 'aria-label', 'class'] });

@@ -835,7 +835,7 @@ function flowerPhotoFallback(img, original, placeholder) {
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   const statuses = new Set(['unpaid','debt','paid','issued']);
   const temporaryReadCodes = new Set(['CHAT3_UNAVAILABLE','CHAT3_ACTIVATION_STALE','CHAT3_BASELINE_REQUIRED','SERVER_UNAVAILABLE','CHAT_UNAVAILABLE','ORDERS_CONFIG_UNAVAILABLE','BUSY','REQUEST_TIMEOUT','NETWORK_ERROR']);
-  let cachedConfig = null, configAt = 0, configRequest = null, chatAuthority=null;
+  let cachedConfig = null, configAt = 0, configRequest = null, configLease = null, chatAuthority=null;
   const nativeAuthority=()=>chatAuthority==='pocketbase-v3';
 
   function failure(message, code = 'FLOWER_ORDER_API') {
@@ -1112,15 +1112,26 @@ function flowerPhotoFallback(img, original, placeholder) {
   function lookupWait(work,deadline){
     // A caller may join a config request that other consumers still need. Stop
     // waiting at its own deadline without cancelling the shared background read.
-    const ms=lookupRemaining(deadline,lookupBudgetMs);
+    let ms;
+    try{ms=lookupRemaining(deadline,lookupBudgetMs);}
+    catch(error){void work.catch(()=>{});throw error;} // Observe even a flight that lost its caller's last millisecond.
     let timer;
     return Promise.race([work,new Promise((_,reject)=>{
       timer=setTimeout(()=>reject(failure('Сервер отвечает слишком долго.','REQUEST_TIMEOUT')),ms);
     })]).finally(()=>clearTimeout(timer));
   }
-  async function readJson(url, options, timeoutMs, checkoutRead=false) {
+  async function readJson(url, options, timeoutMs, checkoutRead=false, lease=null) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const abort=()=>controller.abort();
+    let timer=setTimeout(abort,timeoutMs);
+    if(lease){
+      let until=performance.now()+timeoutMs;
+      lease.extend=ms=>{
+        const next=performance.now()+ms;
+        if(next<=until||controller.signal.aborted)return;
+        until=next;clearTimeout(timer);timer=setTimeout(abort,ms);
+      };
+    }
     try {
       const response = await fetch(url.href, {
         ...options, signal:controller.signal, credentials:'omit', redirect:'follow',
@@ -1130,6 +1141,7 @@ function flowerPhotoFallback(img, original, placeholder) {
       try{return await response.json();}
       catch(error){
         if(checkoutRead&&error?.name==='SyntaxError')throw failure('Сервис вернул некорректный ответ.','LOOKUP_RESPONSE_INVALID');
+        if(options.method==='GET'&&error?.name==='SyntaxError')throw Object.assign(failure(error.message,'NETWORK_ERROR'),{invalidJson:true});
         throw error;
       }
     } catch (error) {
@@ -1140,15 +1152,22 @@ function flowerPhotoFallback(img, original, placeholder) {
       clearTimeout(timer);
     }
   }
-  async function getConfig({fresh = false, lookupDeadline=0} = {}) {
+  async function getConfig({fresh = false, lookupDeadline=0, checkoutRead=false} = {}) {
     assertCheckoutScope();
     if (!fresh && cachedConfig && Date.now() - configAt < 15000) return cachedConfig;
-    if (configRequest) return lookupWait(configRequest,lookupDeadline||Date.now()+12000);
+    const callerDeadline=lookupDeadline||Date.now()+12000;
+    lookupRemaining(callerDeadline,lookupBudgetMs); // Expired caller: do not create a shared GET.
+    if (configRequest) {
+      // Extend the physical GET, not the original caller's deadline.
+      if(checkoutRead)configLease.extend?.(lookupRemaining(callerDeadline,30000));
+      return lookupWait(configRequest,callerDeadline);
+    }
     const url = serverUrl();
     url.searchParams.set('chat','1');
     url.searchParams.set('action','config');
+    const lease={};configLease=lease;
     configRequest = (async () => {
-      const data = await readJson(url,{method:'GET'},lookupDeadline?lookupRemaining(lookupDeadline,lookupConfigMs):12000,!!lookupDeadline);
+      const data = await readJson(url,{method:'GET'},lookupDeadline?lookupRemaining(lookupDeadline,lookupConfigMs):12000,!!lookupDeadline,lease);
       if(data?.source===source&&data.success===false&&data.code==='ORDERS_CONFIG_UNAVAILABLE')
         throw failure(data.message||data.error||'Настройки временно недоступны.','ORDERS_CONFIG_UNAVAILABLE');
       if (data?.source !== source || data.ordersSource !== ordersSource ||
@@ -1162,10 +1181,11 @@ function flowerPhotoFallback(img, original, placeholder) {
       if(data.chatAuthority==='pocketbase-v3')chatAuthority='pocketbase-v3';else if(data.chatAuthority==null||data.chatAuthority==='legacy'){if(chatAuthority===null)chatAuthority='legacy';}else throw failure('Неизвестный режим чата.','CHAT3_UNAVAILABLE');
       cachedConfig = Object.freeze({...data,checkoutGeneration:generation});
       configAt = Date.now();
+      if(!data.prepared||!data.ordersEnabled)lastOpenLookupAt=0;
       return cachedConfig;
-    })();
-    try { return await configRequest; }
-    finally { configRequest = null; }
+    })().finally(()=>{configRequest=null;configLease=null;});
+    // A short/background waiter can time out while checkout still owns the GET.
+    return lookupWait(configRequest,callerDeadline);
   }
 
   // Candidate Chat3 transport. Grants never leave this page's memory.
@@ -1411,9 +1431,30 @@ function flowerPhotoFallback(img, original, placeholder) {
     return result;
   }
 
-  let lastOpenLookupAt=0;
-  function checkoutHint(){return !checkoutReloadPending&&!checkoutRejected()&&pageCheckoutGeneration&&
-    storedCheckoutGeneration()===pageCheckoutGeneration&&lastOpenLookupAt>0&&Date.now()-lastOpenLookupAt<120000;}
+  let lastOpenLookupAt=0, lastOpenLookupPhone='';
+  function checkoutHint(phone){
+    const age=Date.now()-lastOpenLookupAt;
+    return !checkoutReloadPending&&!checkoutRejected()&&pageCheckoutGeneration&&
+      storedCheckoutGeneration()===pageCheckoutGeneration&&lastOpenLookupAt>0&&age>=0&&age<120000&&
+      lastOpenLookupPhone!==''&&lastOpenLookupPhone===normalizeComparablePhone(phone);
+  }
+  // Both attempts can promote an already-running short read; no parallel config GET.
+  // Never retry an invalid contract, unknown authority or a closed season.
+  async function checkoutConfig(){
+    for(let attempt=0;;attempt++){
+      assertCheckoutScope();assertClientCacheActive();
+      const fresh=!!(checkoutRejected()||(cachedConfig&&(!cachedConfig.prepared||!cachedConfig.ordersEnabled)));
+      try{
+        return await getConfig({fresh,lookupDeadline:Date.now()+30000,checkoutRead:true});
+      }catch(error){
+        const temporary=!error?.invalidJson&&(error?.httpStatus!=null?lookupTemporary(error):
+          ['NETWORK_ERROR','REQUEST_TIMEOUT','ORDERS_CONFIG_UNAVAILABLE'].includes(error?.code));
+        if(attempt||!temporary||document.hidden||navigator.onLine===false)throw error;
+        await new Promise(resolve=>setTimeout(resolve,1200));
+        if(document.hidden||navigator.onLine===false)throw error;
+      }
+    }
+  }
   async function sheetPost(action, payload, {timeoutMs = 30000, retry = false, lookupDeadline=0, lookupCurrent=null} = {}) {
     if (!actions.has(action)) throw failure('Неизвестное действие каталога цветов.');
     // Chat / realtime requests are authenticated and checked by Apps Script.
@@ -1428,9 +1469,9 @@ function flowerPhotoFallback(img, original, placeholder) {
         // exact durable request must be able to retrieve its receipt even if F1 closed.
         // Legacy (empty) / rejected scopes still use the full authoritative config.
         const pinned=pageCheckoutGeneration&&storedCheckoutGeneration()===pageCheckoutGeneration&&!checkoutRejected();
-        config=pinned&&(action==='order_lookup'||(action==='order_submit'&&(retry||checkoutHint())))
-          ? {prepared:true,ordersEnabled:action==='order_submit'&&(retry||!!checkoutHint()),checkoutGeneration:pageCheckoutGeneration}
-          : await getConfig({fresh:checkoutRejected(),lookupDeadline:action==='order_lookup'?lookupDeadline:0});
+        config=pinned&&(action==='order_lookup'||retry||checkoutHint(payload?.phone))
+          ? {prepared:true,ordersEnabled:action==='order_submit',checkoutGeneration:pageCheckoutGeneration}
+          : action==='order_submit' ? await checkoutConfig() : await getConfig({fresh:checkoutRejected(),lookupDeadline});
         if(action==='order_lookup')lastOpenLookupAt=0;
         if(checkoutRejected())throw seasonUpdated();
         assertClientCacheActive();
@@ -1476,7 +1517,9 @@ function flowerPhotoFallback(img, original, placeholder) {
         assertClientCacheActive();
         assertCheckoutScope();
         if(result?.success===true&&normalizeCheckoutGeneration(result.checkoutGeneration)!==pageCheckoutGeneration)return await rejectStaleCheckout(lookupDeadline);
-        if(action==='order_lookup'&&result?.success===true&&result.lookupVersion==='flowers-orders-v1'&&result.checkoutOpen===true)lastOpenLookupAt=Date.now();
+        if(action==='order_lookup'&&result?.success===true&&result.lookupVersion==='flowers-orders-v1'&&result.checkoutOpen===true){
+          lastOpenLookupPhone=normalizeComparablePhone(payload?.phone);lastOpenLookupAt=Date.now();
+        }
       }
       return result;
     } catch (error) {
@@ -1750,7 +1793,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     }
     return order.statusLabel || '';
   }
-  window.FlowerOrders=Object.freeze({isOnline:!!endpoint,source,ordersSource,seasonId,getConfig,checkoutHint,post,lookup,requestId,
+  window.FlowerOrders=Object.freeze({isOnline:!!endpoint,source,ordersSource,seasonId,getConfig,checkoutConfig,checkoutHint,post,lookup,requestId,
     orderPayload,mergeOrder,reconcileSummaries,proof,proofs,isOrderId,normalizeOrderId,isToken,statusText,receivingCity,isTemporaryReadFailure,nativeAuthority,nativeEpoch,prewarmChatAccess,checkoutGeneration,checkoutScopedKey,clientCacheRetired,clientChatClosed,rememberAttachmentCacheName,assertClientCacheActive});
 })();
 ;
@@ -4761,15 +4804,11 @@ document.getElementById("checkoutBtn").onclick = () => {
   });
 };
 
-async function checkFreshOrderAvailability() {
-  if(window.FlowerOrders.checkoutHint())return; // verified same-scope open lookup; submit still checks F1 under lock
+async function checkFreshOrderAvailability(phone) {
+  if(window.FlowerOrders.checkoutHint(phone))return; // same phone/scope, still within 120 s; F1 remains server-side
   let config;
   try {
-    config = await window.FlowerOrders.getConfig();
-    if (!config.prepared || !config.ordersEnabled) {
-      // Приём мог быть включён владельцем уже после открытия формы.
-      config = await window.FlowerOrders.getConfig({fresh:true});
-    }
+    config = await window.FlowerOrders.checkoutConfig();
   } catch (cause) {
     if(["SEASON_UPDATED","CLIENT_CACHE_RETIRED"].includes(cause?.code))throw cause;
     const error = new Error("Не удалось проверить доступность оформления. Заказ не отправлен. Попробуйте ещё раз.");
@@ -4892,7 +4931,7 @@ document.body.appendChild(blocker);
   let orderPayload, clientRequestId;
   try {
     if (pendingRequest && !pendingPayload) throw new Error("Не удалось прочитать прежнюю отправку.");
-    if (!pendingRequest) await checkFreshOrderAvailability();
+    if (!pendingRequest) await checkFreshOrderAvailability(phone);
     orderPayload = pendingPayload ? {...pendingPayload} : window.FlowerOrders.orderPayload({
       name,phone,pickup:pickupText,mode:orderMode,selectedOrderId,
       chatToken:phoneAddon?undefined:selectedProof?.chatToken,phoneAddon,customerOrderProof,orderLabel,items:submittedItems,

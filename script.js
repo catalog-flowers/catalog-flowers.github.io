@@ -1573,7 +1573,17 @@ function flowerPhotoFallback(img, original, placeholder) {
       prepayment:order.prepayment,debt:order.debt,issued:order.issued,status:order.status,statusLabel:order.statusLabel,
       syncState:'confirmed'};
   }
-  function mergeOrder(orders, snapshot, {chatToken, phone, requestId, summary} = {}) {
+  function savedItemsMatchSnapshot(cached, incoming) {
+    if (!Array.isArray(cached) || cached.length !== incoming.length) return false;
+    const remaining = new Map(incoming.map(item => [item.id, item]));
+    return cached.every(item => {
+      const match = remaining.get(item?.id);
+      if (!match || item.title !== match.title || item.price !== match.price || item.qty !== match.qty) return false;
+      remaining.delete(item.id);
+      return true;
+    });
+  }
+  function mergeOrder(orders, snapshot, {chatToken, phone, requestId, summary, reconfirmSaved = false} = {}) {
     const confirmed = normalizeSnapshot(snapshot);
     if (!isToken(chatToken)) throw failure('Не получен ключ доступа к заказу.');
     const index = orders.findIndex(order => order.orderId === confirmed.orderId);
@@ -1584,7 +1594,16 @@ function flowerPhotoFallback(img, original, placeholder) {
     const samePayment=!old || (confirmed.status===old.status && confirmed.prepayment===old.prepayment &&
       confirmed.total===old.total && confirmed.debt===old.debt);
     const newer = !old || revision>previousRevision || (revision===previousRevision && samePayment);
-    const next = {...old,...(newer?{...confirmed,cachedStatusUnverified:false}:{}),schemaVersion:3,chatToken,
+    // A replayed Sheets receipt may record a later read time than the latest
+    // PocketBase revision. Only a scoped, full summary with the SAME facts
+    // may reconfirm a stale card; never replace the newer cached revision.
+    const reconfirm = reconfirmSaved && old?.syncState === 'stale' && revision < previousRevision &&
+      samePayment && old.seasonId === confirmed.seasonId && old.name === confirmed.name &&
+      old.pickup === confirmed.pickup && old.orderLabel === confirmed.orderLabel &&
+      old.totalItems === confirmed.totalItems && old.issued === confirmed.issued &&
+      old.statusLabel === confirmed.statusLabel && savedItemsMatchSnapshot(old.items, confirmed.items);
+    const next = {...old,...(newer?{...confirmed,cachedStatusUnverified:false}:
+      reconfirm?{syncState:'confirmed',cachedStatusUnverified:false}:{}),schemaVersion:3,chatToken,
       phone:phone || old?.phone || '',requestIds:Array.from(new Set([...(old?.requestIds || []),...(requestId?[requestId]:[])]))};
     if (newer && summary && summary.orderId === next.orderId &&
         (Date.parse(summary.lastAt)||0)>=(Date.parse(old?.lastAt)||0) &&
@@ -1634,7 +1653,7 @@ function flowerPhotoFallback(img, original, placeholder) {
       if (matches.length===1 && !errors.length) {
         try {
           if (matches[0].summary?.orderId !== old.orderId) throw failure('Несовпадение заказа.');
-          updated=mergeOrder(updated,matches[0].order,{chatToken:old.chatToken,summary:matches[0].summary});
+          updated=mergeOrder(updated,matches[0].order,{chatToken:old.chatToken,summary:matches[0].summary,reconfirmSaved:true});
           continue;
         } catch { if(current!==old)continue; /* Неполный ответ не подтверждает состояние. */ }
       }
@@ -3666,7 +3685,16 @@ function warmRemainingProductImages() {
     if(admission.until&&backgroundActive>=admission.limit&&!state.suspect.size){
       schedulePhotoQueue(state,admission.until);return;
     }
-    const all = [...new Set(products.map(p=>flowerPhotoUrl(p.image,'400x0')).filter(url=>
+    // A worker reply refills one photo slot; reuse resolved thumbnails across replies.
+    // Weak keys follow this catalogue revision, without retaining retired products.
+    const thumbs = state.thumbs ||= new WeakMap();
+    function thumbFor(product) {
+      const image = product.image, previous = thumbs.get(product);
+      if (previous && previous.image === image) return previous.url;
+      const url = flowerPhotoUrl(image, '400x0');
+      thumbs.set(product, {image, url}); return url;
+    }
+    const all = [...new Set(products.map(thumbFor).filter(url=>
       /^https:\/\/server-flower\.duckdns\.org\/api\/files\/[^/?]+\/[^/?]+\/[^/?]+(?:\?.*)?$/.test(url)))];
     const signature = all.join('\n');
     if (signature !== state.signature) {
@@ -3684,7 +3712,7 @@ function warmRemainingProductImages() {
     const ordered = state.direction > 0
       ? [...list.slice(index), ...list.slice(0,index).reverse()]
       : [...list.slice(0,index+1).reverse(), ...list.slice(index+1)];
-    const candidates = [...new Set([...ordered.map(p=>flowerPhotoUrl(p.image,'400x0')), ...all])];
+    const candidates = [...new Set([...ordered.map(thumbFor), ...all])];
     const eligible = new Set(all);
     function tune(result) {
       if (!result?.ok) {

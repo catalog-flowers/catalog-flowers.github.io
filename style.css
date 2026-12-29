@@ -12270,6 +12270,34 @@ html.qwen-exact.botanical-messenger-open{background:var(--flower-surface,#fdfcf6
 html.qwen-exact.botanical-messenger-open .qwen-atmo,html.qwen-exact.botanical-messenger-open .qwen-grain{display:none}
 
 
+/* Mobile backdrop: reuse the blurred light instead of filtering four large layers
+   during repaint. The light colours and drift animations stay in place. */
+@media (any-pointer: coarse) and (max-width: 600px),
+       (any-pointer: coarse) and (max-height: 600px) {
+  html.qwen-exact .qwen-blob {
+    filter: none;
+    background: none;
+  }
+  html.qwen-exact .qwen-blob::before {
+    content: "";
+    position: absolute;
+    inset: -25vmax;
+    background: var(--flower-ambient-tile) center / 100% 100% no-repeat;
+  }
+  .qwen-blob.b1 { --flower-ambient-tile: url("./flower/ambient-green.webp"); }
+  .qwen-blob.b2 { --flower-ambient-tile: url("./flower/ambient-lilac.webp"); }
+  .qwen-blob.b3 { --flower-ambient-tile: url("./flower/ambient-gold.webp"); }
+  .qwen-blob.b4 { --flower-ambient-tile: url("./flower/ambient-blue.webp"); }
+  html.qwen-exact .qwen-grain {
+    background-image: url("./flower/ambient-grain.png");
+    mix-blend-mode: normal;
+  }
+  .catalog.catalog-smart-render .product {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 265px;
+  }
+}
+
 /* Qwen Exact · Step 2 — only requested additions */
 
 

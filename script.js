@@ -2075,6 +2075,7 @@ function runScheduledStorageReset(now = Date.now()) {
 
 runScheduledStorageReset();
 
+let finishMobileChatLayout;
 function lockBody() {
   document.body.style.overflow = "hidden";
 }
@@ -2838,7 +2839,7 @@ function syncDialogAccessibility() {
       // Do not steal focus if the user already tapped a field during opening.
       if ((topDialog === checkoutModal || topDialog === cartModal) && topDialog.contains(document.activeElement)) return;
       const target = getPreferredDialogFocus(topDialog);
-      if (topDialog === checkoutModal || topDialog === cartModal || topDialog === popup) target?.focus({preventScroll:true});
+      if (topDialog === checkoutModal || topDialog === cartModal || topDialog === popup || topDialog.id === "savedOrdersModal") target?.focus({preventScroll:true});
       else target?.focus();
     });
     return;
@@ -7769,6 +7770,8 @@ if (pendingSheetData) {
 }
 
 function press(btn) {
+  // The dialog may have closed before this click bubbled to document.
+  if (btn.closest("#orderChatModal[hidden]")) return;
   btn.classList.remove("pressed");
 
   void btn.offsetWidth;
@@ -9319,13 +9322,15 @@ document.addEventListener("click", (e) => {
     clearStarterIntro(closing);
     closeChatPushPrompt();
     stopChatPolling();
+    input.value='';fileInput.value='';$('orderChatFilePreview').hidden=true;
     session=null;show(chatModal,false);
     closeAttachmentViewer();
-    input.value='';fileInput.value='';$('orderChatFilePreview').hidden=true;
     const keepReceipt=receiptPending&&visible(sheetModal);
     if(keepReceipt)lockBody();
     else if(toList)openSavedOrders({skipRefresh:true});
     else unlockBody();
+    // Leave fullscreen before observers measure the destination dialog.
+    finishMobileChatLayout?.();
     // Give the browser a frame to show the previous panel before clearing
     // potentially long history and resuming catalogue work.
     let finished=false;
@@ -11489,6 +11494,7 @@ document.addEventListener("click", (e) => {
     // Re-read them in update(), and once more on the next animation frame.
     schedule();
   }
+  finishMobileChatLayout=()=>setMessengerMode(false);
   function fitMessenger(h,w,pageTop,pageLeft,offset){
     if(!chat)return;
     set(chat,'--botanical-messenger-top',`${pageTop}px`);
@@ -11597,7 +11603,7 @@ document.addEventListener("click", (e) => {
     if(changed){
       // Capture BEFORE modifying the grid height. Do not jump to the bottom for a reader of older messages.
       const stick=chatOpen&&messages&&messages.scrollHeight-messages.scrollTop-messages.clientHeight<100;
-      const oldTop=messages?.scrollTop||0;
+      const oldTop=chatOpen ? messages?.scrollTop||0 : 0;
       if(activeFit!==fit){resetFit();activeFit=fit;}
       if(messengerChat&&unzoomed)fitMessenger(h,width,pageTop,pageLeft,offset);
       if(fit){

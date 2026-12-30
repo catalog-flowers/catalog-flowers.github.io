@@ -850,6 +850,8 @@ function flowerPhotoFallback(img, original, placeholder) {
   function storedCheckoutGeneration(){try{return normalizeCheckoutGeneration(localStorage.getItem(checkoutMarker)??'')??'';}catch{return '';}}
   let pageCheckoutGeneration=storedCheckoutGeneration();
   const checkoutGeneration=()=>pageCheckoutGeneration;
+  // Read-only fence for background catalogue responses; never trigger a reload.
+  const checkoutScopeCurrent=()=>storedCheckoutGeneration()===pageCheckoutGeneration&&!checkoutReloadPending&&!checkoutRejected()&&!clientCacheRetired();
   const checkoutScopedKey=key=>pageCheckoutGeneration?key+':checkout:'+pageCheckoutGeneration:key;
   let rejectedCheckoutKey=checkoutScopedKey(checkoutMarker+':rejected');
   let checkoutReloadPending=false;
@@ -1838,7 +1840,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     return order.statusLabel || '';
   }
   window.FlowerOrders=Object.freeze({isOnline:!!endpoint,source,ordersSource,seasonId,getConfig,checkoutConfig,checkoutHint,post,lookup,requestId,
-    orderPayload,mergeOrder,reconcileSummaries,proof,proofs,isOrderId,normalizeOrderId,isToken,statusText,receivingCity,isTemporaryReadFailure,nativeAuthority,nativeEpoch,prewarmChatAccess,checkoutGeneration,checkoutScopedKey,clientCacheRetired,clientChatClosed,rememberAttachmentCacheName,assertClientCacheActive});
+    orderPayload,mergeOrder,reconcileSummaries,proof,proofs,isOrderId,normalizeOrderId,isToken,statusText,receivingCity,isTemporaryReadFailure,nativeAuthority,nativeEpoch,paymentSatisfied,prewarmChatAccess,checkoutGeneration,checkoutScopeCurrent,checkoutScopedKey,clientCacheRetired,clientChatClosed,rememberAttachmentCacheName,assertClientCacheActive});
 })();
 ;
 
@@ -1981,6 +1983,7 @@ let catalogAvailabilityRefreshTimer = null;
 let catalogFullRefreshInterval = CATALOG_VISIBLE_REFRESH_INTERVAL;
 let catalogFullRefreshTimer = null;
 let catalogRefreshDeferredForChat = false;
+let catalogAfterOrderRefresh = null; // latest exact confirmed receipt, one full refresh per page/receipt
 let catalogLastLoadSource = "none";
 
 const ONLINE_ORDERS = window.FlowerOrders?.isOnline === true;
@@ -2741,7 +2744,7 @@ function writeCatalogCache(data) {
   }
 }
 
-async function loadCatalogData({ forceNetwork = false } = {}) {
+async function loadCatalogData({ forceNetwork = false, cacheResult = true } = {}) {
   if (!forceNetwork) {
     const freshCache = readCatalogCache();
     if (freshCache) {
@@ -2760,7 +2763,7 @@ async function loadCatalogData({ forceNetwork = false } = {}) {
       CATALOG_REQUEST_TIMEOUT,
     );
     catalogLastLoadSource = "network";
-    writeCatalogCache(data);
+    if (cacheResult) writeCatalogCache(data);
     return data;
   } catch (error) {
     if (forceNetwork) throw error;
@@ -2997,7 +3000,12 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-const dialogObserver = new MutationObserver(syncDialogAccessibility);
+const dialogObserver = new MutationObserver(() => {
+  syncDialogAccessibility();
+  // Apply a fetched snapshot when a transient popup/restore panel disappears.
+  // This is the existing dialog observer, not another refresh timer.
+  if(catalogAfterOrderRefresh?.state==='staged'&&catalogAfterOrderCanApply_())void refreshCatalogInBackground();
+});
 accessibleDialogs.forEach((dialog) => {
   dialogObserver.observe(dialog, {
     attributes: true,
@@ -3016,13 +3024,16 @@ function isSeasonClosedResponse(data) {
   );
 }
 
-function showCatalogSeasonClosed(fromSubmission = false) {
+function showCatalogSeasonClosed(fromSubmission = false, preserveReceiptChat = false) {
   document.getElementById("catalog").style.display = "none";
   document.getElementById("catalogClosed").style.display = "block";
   document.getElementById("loadingScreen")?.remove();
   document.querySelector(".header")?.classList.add("season-closed");
   document.getElementById("loadingBlocker")?.remove();
 
+  // An authoritative closure must gate the catalogue immediately, but the
+  // already confirmed receipt/chat remains available and keeps its body lock.
+  if(preserveReceiptChat)return;
   [
     "cartModal",
     "checkoutModal",
@@ -3252,13 +3263,54 @@ function configureCatalogFullRefresh(data) {
   scheduleCatalogFullRefresh();
 }
 
-function deferCatalogRefreshWhileChatOpen() {
+function catalogReceiptOrChatVisible_() {
   const chatModal = document.getElementById("orderChatModal");
-  const pendingReceiptVisible = isDialogVisible(sheetModal) && !savedSheetMode;
-  if ((!chatModal || chatModal.hidden) && !pendingReceiptVisible) return false;
+  return Boolean((chatModal&&!chatModal.hidden)||(isDialogVisible(sheetModal)&&!savedSheetMode));
+}
 
-  catalogRefreshDeferredForChat = true;
+function catalogAfterOrderOutstanding_() {
+  return ['queued','fetching','staged'].includes(catalogAfterOrderRefresh?.state);
+}
+
+function deferCatalogRefreshWhileChatOpen() {
+  if(!catalogReceiptOrChatVisible_())return false;
+  const recentReceiptRefresh=catalogAfterOrderRefresh?.state==='done'&&
+    Date.now()-catalogLastSuccessfulRefreshAt<CATALOG_CACHE_TTL;
+  if(!catalogAfterOrderOutstanding_()&&!recentReceiptRefresh)catalogRefreshDeferredForChat=true;
   return true;
+}
+
+// Only the confirmed receipt below may bypass the ordinary modal/network
+// deferral. No old receipt or chat reopening starts a catalogue request.
+function queueCatalogRefreshAfterConfirmedOrder_(orderId,requestId,generation) {
+  if(!ONLINE_ORDERS||!requestId||generation!==window.FlowerOrders.checkoutGeneration()||
+     !window.FlowerOrders.checkoutScopeCurrent())return;
+  const previous=catalogAfterOrderRefresh;
+  if(previous?.orderId===orderId&&previous.requestId===requestId&&previous.generation===generation){
+    if(previous.state==='queued')void refreshCatalogInBackground();
+    return;
+  }
+  catalogAfterOrderRefresh={orderId,requestId,generation,key:PENDING_SHEET_KEY,
+    cart:JSON.stringify(cart),state:'queued'};
+  catalogRefreshDeferredForChat=false;
+  void refreshCatalogInBackground();
+}
+
+function validCatalogAfterOrderRefresh_(ticket) {
+  if(ticket!==catalogAfterOrderRefresh||!['queued','fetching','staged'].includes(ticket.state)||ticket.key!==PENDING_SHEET_KEY||
+     ticket.generation!==window.FlowerOrders.checkoutGeneration()||
+     !window.FlowerOrders.checkoutScopeCurrent()||ticket.cart!==JSON.stringify(cart))return false;
+  // A different receipt in another tab cannot be overwritten by this flight.
+  try{
+    const pending=JSON.parse(localStorage.getItem(ticket.key)||'null');
+    return !pending||(pending.orderId===ticket.orderId&&pending.requestId===ticket.requestId);
+  }catch{return false;}
+}
+
+function catalogAfterOrderCanApply_() {
+  return !document.hidden&&!orderSending&&!checkoutOpening&&!readPendingOrderRequest()&&
+    !catalogPopupPending&&!['cartModal','checkoutModal','clientModal','orderSelectModal','orderLabelModal','popup','restoreOrderModal']
+      .some(id=>{const el=document.getElementById(id);return el&&isDialogVisible(el);});
 }
 
 async function refreshCatalogAvailabilityInBackground() {
@@ -3267,12 +3319,14 @@ async function refreshCatalogAvailabilityInBackground() {
   }
   if (window.FlowerPrototype?.isOnline && (catalogPopupPending || isDialogVisible(popup))) return null;
   if (deferCatalogRefreshWhileChatOpen()) return null;
+  if (catalogAfterOrderOutstanding_()) return refreshCatalogInBackground();
   if (catalogRefreshPromise) return catalogRefreshPromise;
   if (catalogAvailabilityRefreshPromise) {
     return catalogAvailabilityRefreshPromise;
   }
 
   const fullAtStart = catalogFullAppliedEpoch;
+  const receiptAtStart=catalogAfterOrderRefresh;
   catalogAvailabilityRefreshPromise = (async () => {
     const url =
       `${CATALOG_API_URL}?availability=1&_=${encodeURIComponent(Date.now())}`;
@@ -3283,7 +3337,7 @@ async function refreshCatalogAvailabilityInBackground() {
     );
     // A confirmed full response can arrive while this older stock-only
     // request is in flight. Its stock must not be overwritten afterward.
-    if (fullAtStart !== catalogFullAppliedEpoch) return null;
+    if (fullAtStart !== catalogFullAppliedEpoch||receiptAtStart!==catalogAfterOrderRefresh) return null;
     if (window.FlowerPrototype?.isOnline && (catalogPopupPending || isDialogVisible(popup))) return null;
     if (deferCatalogRefreshWhileChatOpen()) return null;
 
@@ -4627,7 +4681,7 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
 }
 
 function restoreCatalogAfterChat() {
-  if (catalogRefreshDeferredForChat) {
+  if (catalogAfterOrderOutstanding_()||catalogRefreshDeferredForChat) {
     catalogRefreshDeferredForChat = false;
     void refreshCatalogInBackground();
   }
@@ -5119,6 +5173,9 @@ document.body.appendChild(blocker);
 `;
       navigator.vibrate?.([80, 50, 80]);
       cart = commitConfirmedOrderCart(cart, submittedItems, clientRequestId);
+      // Fence older reads at commit, but orderSending holds the one new GET
+      // until the ordinary confirmation transition has reset checkout.
+      queueCatalogRefreshAfterConfirmedOrder_(orderId,clientRequestId,orderPayload.checkoutGeneration||'');
       setTimeout(() => {
         document.getElementById("loadingBlocker")?.remove();
 
@@ -5142,6 +5199,7 @@ document.body.appendChild(blocker);
         document.querySelector(".sheet-buttons").style.display = "flex";
         setPhoneAddonReceiptUI_(publicAddon);
 
+        queueCatalogRefreshAfterConfirmedOrder_(orderId,clientRequestId,orderPayload.checkoutGeneration||'');
         document.body.style.overflow = "hidden";
 
          try {
@@ -7318,7 +7376,14 @@ loadCatalogData()
       if (!loadingScreen) warmRemainingProductImages();
       // A startup event may already have applied fresh data while the overlay was visible.
       if (initialCatalogLoadSource === "fresh-cache" && !catalogLastSuccessfulRefreshAt) {
-        void refreshCatalogInBackground();
+        // Reload during channel selection/activation: the initial cache can
+        // predate the confirmed receipt. Only the exact validated pending one.
+        let restoredReceipt=null;
+        try{restoredReceipt=JSON.parse(localStorage.getItem(PENDING_SHEET_KEY)||'null');}catch{}
+        if(ONLINE_ORDERS&&pendingSheetData&&restoredReceipt?.requestId===pendingSheetData.requestId&&
+           restoredReceipt.orderId===pendingSheetData.orderId){
+          queueCatalogRefreshAfterConfirmedOrder_(restoredReceipt.orderId,restoredReceipt.requestId,window.FlowerOrders.checkoutGeneration());
+        }else void refreshCatalogInBackground();
       }
     };
     // Один PNG: дыхание через CSS, перелёт через transform без смены src.
@@ -7363,64 +7428,118 @@ loadCatalogData()
     );
   });
 
+// The ordinary and confirmed-receipt paths use the same validated product
+// renderer, preserving filters, viewport and normal confirmed cart semantics.
+function applyFullCatalogRefresh_(data,seasonClosed,receiptRefresh=false) {
+  const keepReceiptChat=receiptRefresh&&catalogReceiptOrChatVisible_();
+  if (isSeasonClosedResponse(data)) {
+    catalogFullAppliedEpoch++;
+    catalogLastSuccessfulRefreshAt = Date.now();
+    catalogReady = false;
+    writeCatalogCache(data);
+    showCatalogSeasonClosed(false,keepReceiptChat);
+    return null;
+  }
+
+  const nextProducts = getCatalogProductsFromResponse(data);
+  if (!nextProducts) throw new Error("Сервер вернул некорректный каталог");
+  configureCatalogAvailabilityRefresh(data);
+  configureCatalogFullRefresh(data);
+
+  const syncResult = applyCatalogProducts(nextProducts, {
+    notify: !keepReceiptChat,
+    preserveViewport: true,
+  });
+
+  catalogFullAppliedEpoch++;
+  catalogLastSuccessfulRefreshAt = Date.now();
+  writeCatalogCache(data);
+  if (syncResult.availableCount === 0) {
+    catalogReady = false;
+    showCatalogSeasonClosed(false,keepReceiptChat);
+    return null;
+  }
+
+  if (seasonClosed) showCatalogSeasonOpen();
+  catalogReady = true;
+  if (syncResult.catalogChanged && (warmRemainingProductImages.state || seasonClosed)) warmRemainingProductImages();
+  return syncResult;
+}
+
 async function refreshCatalogInBackground({ minimumAge = 0 } = {}) {
   const seasonClosed = document
     .querySelector(".header")
     ?.classList.contains("season-closed");
 
+  let ticket=catalogAfterOrderOutstanding_()?catalogAfterOrderRefresh:null;
+  if(ticket&&!validCatalogAfterOrderRefresh_(ticket)){
+    ticket.state='discarded';delete ticket.data;ticket=null;
+  }
   if (document.hidden || orderSending) return null;
   if (!catalogReady && !seasonClosed) return null;
   if (window.FlowerPrototype?.isOnline && (catalogPopupPending || isDialogVisible(popup))) return null;
-  if (deferCatalogRefreshWhileChatOpen()) return null;
+
+  if(ticket){
+    // If a committed receipt arrives during an older full GET, the latter
+    // must not stand in for a post-commit GET. Its finally drains this queue.
+    if(catalogRefreshPromise)return catalogRefreshPromise;
+    if(!catalogAfterOrderCanApply_())return null;
+    if(ticket.state==='staged'){
+      // An already authoritative closure is never reopened behind a chat.
+      if(ticket.epoch!==catalogFullAppliedEpoch||Date.now()-ticket.receivedAt>CATALOG_CACHE_TTL){
+        ticket.state='discarded';delete ticket.data;ticket=null;
+      }else if(seasonClosed&&catalogReceiptOrChatVisible_()&&!isSeasonClosedResponse(ticket.data))return null;
+      else{
+        const data=ticket.data;delete ticket.data;ticket.state='done';
+        try{
+          const result=applyFullCatalogRefresh_(data,seasonClosed,true);
+          catalogRefreshDeferredForChat=false;return result;
+        }catch(error){ticket.state='failed';if(catalogReceiptOrChatVisible_())catalogRefreshDeferredForChat=true;console.warn("Фоновое обновление каталога не удалось",error);return null;}
+      }
+    }
+  }
+
+  if (!ticket && deferCatalogRefreshWhileChatOpen()) return null;
 
   const now = Date.now();
-
-  if (now - catalogLastSuccessfulRefreshAt < minimumAge) return null;
-
+  if (!ticket && now - catalogLastSuccessfulRefreshAt < minimumAge) return null;
   if (catalogRefreshPromise) return catalogRefreshPromise;
 
+  const receiptAtStart=catalogAfterOrderRefresh;
+  const fullAtStart=catalogFullAppliedEpoch;
+  if(ticket){ticket.state='fetching';ticket.epoch=fullAtStart;}
   catalogRefreshPromise = (async () => {
-    const data = await loadCatalogData({ forceNetwork: true });
-    if (window.FlowerPrototype?.isOnline && (catalogPopupPending || isDialogVisible(popup))) return null;
-    if (deferCatalogRefreshWhileChatOpen()) return null;
-
-    if (isSeasonClosedResponse(data)) {
-      catalogFullAppliedEpoch++;
-      catalogLastSuccessfulRefreshAt = Date.now();
-      catalogReady = false;
-      showCatalogSeasonClosed();
-      return null;
+    // Cache only an applicable response; otherwise an earlier flight can
+    // poison the startup cache after a confirmed order or season transition.
+    const data = await loadCatalogData({ forceNetwork: true, cacheResult:false });
+    if(receiptAtStart!==catalogAfterOrderRefresh||fullAtStart!==catalogFullAppliedEpoch)return null;
+    const currentlyClosed=document.querySelector(".header")?.classList.contains("season-closed");
+    if(ticket){
+      if(!validCatalogAfterOrderRefresh_(ticket)){ticket.state='discarded';return null;}
+      if(!catalogAfterOrderCanApply_()||(currentlyClosed&&catalogReceiptOrChatVisible_()&&!isSeasonClosedResponse(data))){
+        ticket.state='staged';ticket.data=data;ticket.receivedAt=Date.now();return null;
+      }
+    }else{
+      if (window.FlowerPrototype?.isOnline && (catalogPopupPending || isDialogVisible(popup))) return null;
+      if (deferCatalogRefreshWhileChatOpen()) return null;
     }
-
-    const nextProducts = getCatalogProductsFromResponse(data);
-    if (!nextProducts) throw new Error("Сервер вернул некорректный каталог");
-    configureCatalogAvailabilityRefresh(data);
-    configureCatalogFullRefresh(data);
-
-    const syncResult = applyCatalogProducts(nextProducts, {
-      notify: true,
-      preserveViewport: true,
-    });
-
-    catalogFullAppliedEpoch++;
-    catalogLastSuccessfulRefreshAt = Date.now();
-    if (syncResult.availableCount === 0) {
-      catalogReady = false;
-      showCatalogSeasonClosed();
-      return null;
-    }
-
-    if (seasonClosed) showCatalogSeasonOpen();
-    catalogReady = true;
-    if (syncResult.catalogChanged && (warmRemainingProductImages.state || seasonClosed)) warmRemainingProductImages();
-    return syncResult;
+    const result=applyFullCatalogRefresh_(data,currentlyClosed,Boolean(ticket));
+    if(ticket){ticket.state='done';catalogRefreshDeferredForChat=false;}
+    return result;
   })()
     .catch((error) => {
+      if(ticket&&ticket===catalogAfterOrderRefresh){
+        ticket.state='failed';
+        if(catalogReceiptOrChatVisible_())catalogRefreshDeferredForChat=true;
+      }
       console.warn("Фоновое обновление каталога не удалось", error);
       return null;
     })
     .finally(() => {
+      if(ticket?.state==='fetching')ticket.state='discarded';
       catalogRefreshPromise = null;
+      // Exactly one queued successor, not a network retry loop.
+      if(receiptAtStart!==catalogAfterOrderRefresh&&catalogAfterOrderRefresh?.state==='queued')void refreshCatalogInBackground();
     });
 
   return catalogRefreshPromise;
@@ -7438,7 +7557,7 @@ document.addEventListener("visibilitychange", () => {
 
   // Возврат из выбора фото / PDF в чат.
   // Каталог в этот момент обновлять не нужно.
-  if (chatModal && !chatModal.hidden) {
+  if (chatModal && !chatModal.hidden && !catalogAfterOrderOutstanding_()) {
     return;
   }
 
@@ -8467,7 +8586,7 @@ document.addEventListener("click", (e) => {
   function applyRealtimeMessage(id,event){
     const current=session,owner=getOrder(id),watch=realtimeWatches.get(id);
     const transport=window.FlowerPocketBase,message=transport?.readMessage(event,id);
-    if(!owner||owner.syncState==='unavailable'||!owner.chatActive||watch?.access.chatToken!==owner.chatToken||
+    if(!owner||owner.syncState==='unavailable'||!owner.chatActive||!sameWatchOwner(watch,owner)||
        !message||Date.parse(message.createdAt)<Date.parse(owner.createdAt)-5000)return false;
     rememberMessage(owner,message);
     const priorCache=readCachedChat(watch.access);
@@ -8476,7 +8595,7 @@ document.addEventListener("click", (e) => {
     }
     if(!current||current.access.orderId!==id||!current.active||
        (!current.historyVerified&&!(watch?.role==='chat'&&watch.ready))||
-       current.warning||owner?.chatToken!==current.access.chatToken||owner.syncState==='unavailable')return true;
+       current.warning||currentRealtimeOrder(current)!==owner)return true;
     const before=current.initialHistory||[];
     const previous=before.find(row=>row.messageId===message.messageId);
     const rows=transport.mergeMessages(before,[chatFacts(owner).rows.get(message.messageId)]);
@@ -8502,18 +8621,53 @@ document.addEventListener("click", (e) => {
     }
     return true;
   }
+  function validRealtimeOwner(id){
+    const owner=getOrder(id);
+    return owner&&owner.syncState!=='unavailable'&&!api.clientChatClosed()&&api.proof(owner)?owner:null;
+  }
+  function sameWatchOwner(watch,owner){
+    return Boolean(watch&&owner&&watch.scope===api.checkoutGeneration()&&watch.birth===owner.createdAt&&
+      watch.access.orderId===owner.orderId&&watch.access.chatToken===owner.chatToken);
+  }
+  let summaryCovered=new Set();
+  const summaryIdentity=order=>JSON.stringify([api.checkoutGeneration(),order.orderId,order.chatToken,order.createdAt]);
+  function summaryCovers(order){return summaryRequest&&summaryCovered.has(summaryIdentity(order));}
+  function currentRealtimeOrder(current=session){
+    const owner=current&&validRealtimeOwner(current.access.orderId);
+    return owner&&current.scope===api.checkoutGeneration()&&current.birth===owner.createdAt&&owner.chatToken===current.access.chatToken?owner:null;
+  }
+  function realtimeViewHeld(current){
+    return current.loading||current.busy||current.reliableKey||current.receiptPending||current.detailsPending||current.startChoice||current.initialWaiting;
+  }
+  function hasRealtimeSignal(id){return realtimeDirty.has(id)||summaryDirty.has(id);}
+  function canFlushHistory(current){
+    const owner=currentRealtimeOrder(current);
+    return Boolean(owner&&owner.chatActive&&current===session&&!current.warning&&!realtimeViewHeld(current)&&hasRealtimeSignal(owner.orderId));
+  }
+  function canFlushSummary(order,current=session){
+    if(!hasRealtimeSignal(order.orderId))return false;
+    if(currentRealtimeOrder(current)?.orderId!==order.orderId)return true;
+    // During explicit activation neither a timer nor a summary can consume the pending history catch-up.
+    return !realtimeViewHeld(current)&&(current.warning||!order.chatActive);
+  }
+  function consumeRealtimeSignals(id){realtimeDirty.delete(id);summaryDirty.delete(id);}
   function scheduleRealtimeFlush(){
-    if(document.hidden||realtimeTimer!==null)return;
+    if(document.hidden||navigator.onLine===false||api.clientChatClosed()||realtimeTimer!==null)return;
+    if(!canFlushHistory(session)&&(summaryRequest||!backgroundOrderWindow().some(order=>canFlushSummary(order))))return;
     realtimeTimer=setTimeout(flushRealtime,180);
   }
   function realtimeSignal(id){
+    if(!validRealtimeOwner(id))return;
     realtimeDirty.add(id);
     const watch=realtimeWatches.get(id);
-    if(watch)watch.synced=false;
+    if(watch){watch.synced=false;watch.summaryKnown=false;}
     scheduleRealtimeFlush();
   }
   function summarySignal(id){
+    if(!validRealtimeOwner(id))return;
     summaryDirty.add(id);
+    const watch=realtimeWatches.get(id);
+    if(watch){watch.summaryKnown=false;if(session?.access.orderId===id&&!session.warning)watch.synced=false;}
     scheduleRealtimeFlush();
   }
   function sameRealtimeOrder(id,event){
@@ -8551,26 +8705,17 @@ document.addEventListener("click", (e) => {
   }
   async function flushRealtime(){
     realtimeTimer=null;
-    if(document.hidden)return;
+    if(document.hidden||navigator.onLine===false||api.clientChatClosed())return;
     const current=session;
-    if(current&&realtimeDirty.has(current.access.orderId)&&!current.warning){
-      if(!current.loading&&!current.busy){
-        // One history response already contains this order's summary.
-        // Signals arriving after this point remain queued for the next turn.
-        realtimeDirty.delete(current.access.orderId);
-        summaryDirty.delete(current.access.orderId);
-        void loadChat(current);
-      }
+    // Realtime can only start a read. Never choose an activation action implicitly.
+    // loadChat consumes dirty signals only when it actually starts a fresh read.
+    if(canFlushHistory(current))void loadChat(current,'chat_history');
+    if(!summaryRequest){
+      const requested=backgroundOrderWindow().filter(order=>canFlushSummary(order,current)).map(order=>order.orderId);
+      if(requested.length)void refreshSummaries(new Set(requested));
     }
-    const other=[...new Set([...summaryDirty,...[...realtimeDirty].filter(id=>id!==current?.access.orderId||current.warning)])];
-    // An active history response already contains the order summary; avoid a
-    // parallel summary call when the same chat is being reconciled.
-    const requested=other.filter(id=>id!==current?.access.orderId||(!current.loading&&!current.busy));
-    if(requested.length&&!summaryRequest){
-      requested.forEach(id=>{summaryDirty.delete(id);realtimeDirty.delete(id);});
-      void refreshSummaries(new Set(requested));
-    }
-    if((realtimeDirty.size||summaryDirty.size)&&realtimeTimer===null)realtimeTimer=setTimeout(flushRealtime,500);
+    // No timer loop while loading, sending, hidden or waiting for the explicit
+    // channel operation. The corresponding completion/visibility event wakes us.
   }
   function backgroundOrderWindow() {
     const focus=session?.access.orderId||(savedSheetMode&&visible(sheetModal)?lastOrderId:'');
@@ -8592,13 +8737,14 @@ document.addEventListener("click", (e) => {
       // Like the tomato catalog: visibility stops fallback polling, not an
       // already authorized realtime connection. No new subscriptions in a hidden tab.
       if(!api.clientChatClosed()&&access&&order.syncState!=='unavailable'&&(!document.hidden||realtimeWatches.has(access.orderId)))
-        wanted.set(access.orderId,{access,birth:order.createdAt,role:order.chatActive?'chat':'state'});
+        wanted.set(access.orderId,{access,birth:order.createdAt,scope:api.checkoutGeneration(),role:order.chatActive?'chat':'state'});
     }
     for(const [id,watch] of realtimeWatches){
       const next=wanted.get(id);
-      if(!next||next.role!==watch.role||next.access.chatToken!==watch.access.chatToken){
+      const sameOwner=next&&next.scope===watch.scope&&next.birth===watch.birth&&next.access.chatToken===watch.access.chatToken;
+      if(!sameOwner||next.role!==watch.role){
         realtimeWatches.delete(id);watch.stop();
-        if(!next){realtimeDirty.delete(id);summaryDirty.delete(id);}
+        if(!sameOwner)consumeRealtimeSignals(id); // never carry a signal to another order birth/proof/generation
       }
     }
     for(const [id,entry] of wanted){
@@ -8610,11 +8756,19 @@ document.addEventListener("click", (e) => {
         // Authorization may wait up to 15 seconds for the Sheets lock before it mints a session.
         authorize:()=>api.post('realtime_session',{...entry.access,mode:entry.role},{timeoutMs:35000}),
         onEvent:(kind,event)=>{
-          if(realtimeWatches.get(id)!==watch)return;
+          const liveOwner=validRealtimeOwner(id);
+          if(realtimeWatches.get(id)!==watch||!sameWatchOwner(watch,liveOwner))return;
           if(kind==='native-thread'){
-            const owner=getOrder(id),record=event.record,snapshot=record.facts;
-            if(owner?.chatToken===entry.access.chatToken&&owner.createdAt===record.birth&&snapshot?.orderId===id&&snapshot.createdAt===record.birth&&record.closed===false){try{applyRealtimeSnapshot(owner,entry.access,snapshot);}catch{}}
-            if(session?.access.orderId===id&&session.active&&!session.warning)realtimeSignal(id);else summarySignal(id);return;
+            const record=event.record,snapshot=record.facts;
+            if(record.birth!==entry.birth)return;
+            const fields=[record.source_version,record.last_seq,record.read_client_seq,record.read_seller_seq];
+            if(event.action!=='delete'&&record.closed===false&&typeof record.active==='boolean'&&fields.every(n=>Number.isSafeInteger(n)&&n>=0)){
+              const previous=watch.nativeFrame;
+              if(previous&&previous.active===record.active&&fields.every((n,i)=>n<=previous.fields[i]))return;
+              watch.nativeFrame={active:record.active,fields};
+            }
+            if(snapshot?.orderId===id&&snapshot.createdAt===record.birth&&record.closed===false){try{applyRealtimeSnapshot(liveOwner,entry.access,snapshot);}catch{}}
+            if(session?.access.orderId===id&&session.access.chatToken===entry.access.chatToken&&!session.warning)realtimeSignal(id);else summarySignal(id);return;
           }
           if(kind==='order'){
             const unchanged=sameRealtimeOrder(id,event);
@@ -8667,8 +8821,8 @@ document.addEventListener("click", (e) => {
           realtimeSignal(id);
         },
         onState:ready=>{
-          if(realtimeWatches.get(id)!==watch)return;
-          watch.statePay=null;watch.ready=ready;watch.synced=false;watch.summaryKnown=false;watch.generation++;watch.pendingTextsPulled=false;
+          if(realtimeWatches.get(id)!==watch||!sameWatchOwner(watch,validRealtimeOwner(id)))return;
+          watch.statePay=null;watch.ready=ready;watch.synced=false;watch.summaryKnown=false;watch.generation++;watch.pendingTextsPulled=false;watch.nativeFrame=null;
           if(ready)realtimeSignal(id);
           if(session?.access.orderId===id){
             if(!ready)session.pendingRealtimeWatch=null;
@@ -8756,15 +8910,16 @@ document.addEventListener("click", (e) => {
     return cached.cursor===''||cached.messages.some(row=>row.messageId===cached.cursor)?cached.cursor:null;
   }
   function historyPayload(access,cached=readCachedChat(access)) {
-    const base=historyCursor(cached);
+    // A peer removed the intent: require a fresh full history, not a local cache or key disappearance.
+    const base=session?.peerGate&&session.access.orderId===access.orderId&&session.access.chatToken===access.chatToken?null:historyCursor(cached);
     return {base,body:base?{...access,afterMessageId:base,...(cached?.chatEpoch?{chatEpoch:cached.chatEpoch}:{})}:access};
   }
   function healthyChatWatch(access) {
     const watch=realtimeWatches.get(access.orderId);
-    return watch?.ready&&watch.role==='chat'&&watch.access.chatToken===access.chatToken?watch:null;
+    return watch?.ready&&watch.role==='chat'&&watch.access.chatToken===access.chatToken&&sameWatchOwner(watch,validRealtimeOwner(access.orderId))?watch:null;
   }
   function chatCacheReady(access,cached) {
-    return Boolean(cached?.active&&healthyChatWatch(access)?.synced&&!realtimeDirty.has(access.orderId));
+    return Boolean(cached?.active&&healthyChatWatch(access)?.synced&&!hasRealtimeSignal(access.orderId));
   }
   function refreshAttachmentHint(current) {
     const owner=getOrder(current.access.orderId);
@@ -8803,8 +8958,9 @@ document.addEventListener("click", (e) => {
       else removeSavedChatCache(key);
     } catch {}
   }
+  function historyRequestKey(access){return JSON.stringify([api.checkoutGeneration(),access.orderId,access.chatToken,getOrder(access.orderId)?.createdAt]);}
   function fetchChatHistory(access) {
-    const key=access.orderId+':'+access.chatToken;
+    const key=historyRequestKey(access);
     if(historyRequests.has(key))return historyRequests.get(key);
     const {base,body}=historyPayload(access);
     const request=api.post('chat_history',body).then(result=>({...result,_historyBase:base}));
@@ -8831,6 +8987,18 @@ document.addEventListener("click", (e) => {
     const raw=JSON.stringify(j);localStorage.setItem(k,raw);
     if(localStorage.getItem(k)!==raw)throw new Error('Не удалось сохранить выбранное действие.');
   }
+  // A receipt, cached channel or active flag alone never authorizes activation.
+  function pendingChannel(owner,kind,receiptId=''){
+    if(!owner)return null;
+    const k=intentKey({orderId:owner.orderId,birth:owner.createdAt,kind,receiptId});
+    const j=readIntent(k);
+    return validIntent(k,j)&&intentOwner(j)===owner?{k,j}:null;
+  }
+  function pendingReceiptChannel(owner){
+    const r=readIntent(PENDING_SHEET_KEY);
+    if(!r||!owner||r.orderId!==owner.orderId||(!owner.requestIds?.includes(r.requestId)&&!validPhoneAddonReceipt_(r,owner.orderId)))return null;
+    return pendingChannel(owner,'explicit',r.requestId);
+  }
   function armIntent(owner,kind,current=null){
     if(api.clientChatClosed()||!api.proof(owner)||owner.syncState==='unavailable')throw new Error('Заказ недоступен.');
     const receiptId=kind==='explicit'?current?.receiptRequestId||'':'';
@@ -8840,7 +9008,7 @@ document.addEventListener("click", (e) => {
         (!validPhoneAddonReceipt_(receipt,owner.orderId)&&!owner.requestIds?.includes(receiptId)))throw new Error('Не подтверждена квитанция этого заказа.');
     }
     const j={v:1,scope:api.checkoutGeneration(),season:api.seasonId,orderId:owner.orderId,birth:owner.createdAt,proof:owner.chatToken,
-      kind,receiptId,id:api.requestId(),addon:current?.addonReceipt||null,hour:new Date().getHours(),attempts:0,after:0,terminal:false};
+      kind,receiptId,id:api.requestId(),startedAt:Date.now(),addon:current?.addonReceipt||null,hour:new Date().getHours(),attempts:0,after:0,terminal:false};
     const k=intentKey(j),old=readIntent(k);
     if(old){if(!validIntent(k,old)||!intentOwner(old))throw new Error('Не подтверждено сохранённое действие.');return k;}
     if(!validIntent(k,j))throw new Error('Не подтверждено выбранное действие.');
@@ -8851,22 +9019,22 @@ document.addEventListener("click", (e) => {
     const r=readIntent(PENDING_SHEET_KEY);
     if(r?.requestId!==j.receiptId||r.orderId!==j.orderId)return;
     localStorage.removeItem(PENDING_SHEET_KEY);
-    if(!savedSheetMode&&lastOrderId===j.orderId&&visible(sheetModal))finishReceipt(false);
+    if(!savedSheetMode&&lastOrderId===j.orderId&&(visible(sheetModal)||session?.receiptRequestId===j.receiptId))finishReceipt(false);
   }
   function intentError(k,j,message,temporary){
     const c=session;
     if(!c||c.reliableKey!==k)return;
     if(temporary&&j.attempts<intentMax){showChatError('');return;}
     // The persisted operation survives. A failed view must not block ordinary history or another question.
-    c.reliableKey='';c.reliableId='';clearStarterIntro(c,true);c.waitingForHistory=false;c.detailsPending=false;
-    configureComposer(c);$('orderChatLoading').hidden=true;
+    c.backGateUntil=0;c.reliableKey='';c.reliableId='';clearStarterIntro(c,true);c.waitingForHistory=false;c.detailsPending=false;
+    configureComposer(c);$('orderChatLoading').hidden=true;scheduleChatPolling(c);
     showChatError(message,temporary?()=>requestReliableActivation(c,j.kind==='details'?'chat_payment_details':'chat_activate',true):null);
   }
   function reconcileOtherView(k){
     const c=session;
     if(!c||c.reliableKey!==k||readIntent(k))return;
     // Another tab may already have retired the intent. Never write just because its key disappeared.
-    c.reliableKey='';c.detailsPending=false;c.receiptPending=false;c.historyVerified=false;
+    c.reliableKey='';c.peerGate=true;c.detailsPending=false;c.receiptPending=false;c.historyVerified=false;
     clearStarterIntro(c,true);if(!document.hidden)void loadChat(c,'chat_history');
   }
   window.addEventListener('storage',e=>{
@@ -8892,7 +9060,7 @@ document.addEventListener("click", (e) => {
       if(reserve)j={...j,reconnectUsed:true};
       // A new document retries the exact same server purpose/receipt, never a new order_submit.
       // The short stored lease handles two tabs; final uniqueness is enforced by the server journal.
-      j={...j,attempts:Math.min(intentMax,j.attempts+1),after:Date.now()+1800};persistIntent(k,j);
+      j={...j,startedAt:Number.isFinite(j.startedAt)?j.startedAt:Date.now(),attempts:Math.min(intentMax,j.attempts+1),after:Date.now()+1800};persistIntent(k,j);
       const access={orderId:j.orderId,chatToken:j.proof};let result;
       try{
         if(j.kind==='max'){
@@ -8904,12 +9072,12 @@ document.addEventListener("click", (e) => {
           if(result.operationId!==j.id||result.checkoutGeneration!==j.scope||result.orderBirth!==j.birth||result.order.createdAt!==j.birth||result.summary.isActive!==true||result.messagesMode!=='full'||(j.addon&&(result.addonDelivered!==true||result.addonRequestId!==j.receiptId)))throw new Error('Не получено подтверждение активации.');
           validatedChatRows(result.messages,access);
         }
-        if(!intentOwner(j)||api.clientChatClosed())return;
+        if(!validIntent(k,j)||!intentOwner(j)||api.clientChatClosed())return;
         const pending=readIntent(k);
         if(pending?.id!==j.id){
           // Our exact HTTP receipt still belongs to this view, but a peer already cleared the durable intent.
           const c=session;
-          if(!pending&&j.kind!=='max'&&c?.reliableKey===k&&c.reliableId===j.id){c.reliableKey='';await acceptHistory(c,result);}
+          if(!pending&&j.kind!=='max'&&c?.reliableKey===k&&c.reliableId===j.id){c.reliableKey='';await acceptHistory(c,result,j.addon?'addon':j.kind);if(session===c)scheduleChatPolling(c);}
           return;
         }
         if(j.kind==='max'){
@@ -8935,7 +9103,7 @@ document.addEventListener("click", (e) => {
       }else if(j.kind!=='max'&&c?.access.orderId===j.orderId&&!c.warning&&!c.reliableKey&&!document.hidden){
         void loadChat(c,'chat_history');
       }
-    }).catch(e=>{if(session?.reliableKey===k)showChatError(errorText(e));}).finally(()=>intentFlights.delete(k));
+    }).catch(e=>{if(session?.reliableKey===k){session.backGateUntil=0;showChatError(errorText(e));}}).finally(()=>intentFlights.delete(k));
     intentFlights.set(k,run);return run;
   }
   function requestReliableActivation(c,action,manual=false){
@@ -8944,11 +9112,18 @@ document.addEventListener("click", (e) => {
       if(session!==c||!o||o.chatToken!==c.access.chatToken||(!c.receiptPending&&kind==='explicit')||c.warning)return;
       const k=c.reliableKey||armIntent(o,kind,c),j=readIntent(k);if(!validIntent(k,j)||j.kind!==kind)return;
       if(!c.reliableKey){c.reliableKey=k;c.reliableId=j.id;c.historyEpoch++;}
+      if(!c.backGateUntil&&!j.terminal){
+        // Fixed UI escape deadline only; it never completes/cancels/restarts an operation.
+        const now=Date.now();c.backGateUntil=Math.min(now,Number.isFinite(j.startedAt)?j.startedAt:now)+45000;
+      }
+      if(kind==='explicit'&&c.receiptPending&&c.receiptRequestId===j.receiptId&&lastOrderId===j.orderId&&!savedSheetMode){
+        sheetModal.style.display='none'; // Keep the exact durable receipt until verified delivery.
+      }
       const flight=kickIntent(k,manual); // Dispatch is not owned by rendering or a typing timer.
       c.greetingHour=j.hour;
       if(kind==='details'){c.detailsPending=true;showPaymentDetailsPreview(c);}else if(c.addonReceipt)showAddonPreview(c,o);else showInitialPreview(c,o);
       configureComposer(c);return flight;
-    }catch(e){c.detailsPending=false;showChatError(errorText(e));configureComposer(c);}
+    }catch(e){c.backGateUntil=0;c.detailsPending=false;showChatError(errorText(e));configureComposer(c);}
   }
   window.confirmFlowerMaxChoice_=choice=>{
     const o=getOrder(choice.orderId);
@@ -8980,18 +9155,19 @@ document.addEventListener("click", (e) => {
   function scheduleChatPolling(current) {
     if(session!==current)return;
     stopChatPolling();
-    const owner=getOrder(current.access.orderId);
-    if(document.hidden||current.warning||current.startChoice&&!current.detailsPending||current.loading||current.busy||
+    scheduleRealtimeFlush(); // wake held signals when a read, send or explicit activation finishes
+    const owner=currentRealtimeOrder(current);
+    if(document.hidden||current.warning||current.startChoice&&!current.detailsPending||current.loading||current.busy||current.reliableKey||current.initialWaiting||
        !owner||owner.chatToken!==current.access.chatToken||owner.syncState==='unavailable')return;
     // A verified, healthy realtime chat needs no periodic history request.
     // Pending activation / failed reconciliation must still recover even if SSE is ready.
     if(current.historyVerified&&healthyChatWatch(current.access)?.synced&&
-       !current.receiptPending&&!current.pollFailures&&!realtimeDirty.has(current.access.orderId))return;
+       !current.receiptPending&&!current.pollFailures&&!hasRealtimeSignal(current.access.orderId))return;
     let delay=CHAT_FALLBACK_INTERVAL;
     if(current.receiptPending||current.detailsPending)return; // Scoped intent owns mutation retries.
     chatPollTimer=setTimeout(()=>{
       chatPollTimer=null;
-      if(session===current)void loadChat(current);
+      if(session===current&&!realtimeViewHeld(current))void loadChat(current,'chat_history');
     },delay);
   }
   function noteChatActivity() {
@@ -9177,9 +9353,11 @@ document.addEventListener("click", (e) => {
     return snapshot;
   };
   async function refreshSummaries(ids=null) {
-    if (summaryRequest || document.hidden || !savedOrders.length || api.clientChatClosed()) return summaryRequest;
+    if (summaryRequest || document.hidden || navigator.onLine===false || !savedOrders.length || api.clientChatClosed()) return summaryRequest;
     const requested=backgroundOrderWindow().filter(order=>!ids||ids.has(order.orderId));
     if (!requested.length) return;
+    for(const order of requested)if(canFlushSummary(order))consumeRealtimeSignals(order.orderId);
+    summaryCovered=new Set(requested.map(summaryIdentity));
     const watchesAtStart=new Map(requested.map(order=>{
       const watch=realtimeWatches.get(order.orderId),scope=watch?.stop.stateScope?.();
       return [order.orderId,{watch,generation:watch?.generation,scope}];
@@ -9216,7 +9394,7 @@ document.addEventListener("click", (e) => {
         }
       }
     })();
-    try { await summaryRequest; } finally { summaryRequest=null; }
+    try { await summaryRequest; } finally { summaryRequest=null;summaryCovered.clear();scheduleRealtimeFlush(); }
   }
   window.refreshChatSummaries_=refreshSummaries;
   window.flowerChatSummariesFresh_=()=>backgroundOrderWindow().every(order=>{
@@ -9245,16 +9423,29 @@ document.addEventListener("click", (e) => {
     const view=button('flower-card-link','Посмотреть карточку',()=>openSavedOrderFromList(view,order.orderId));
     card.append(view);
   };
+  let shareTarget=null;
+  function canChooseDisplayedChannel(){
+    const id=shareId,target=shareTarget,o=getOrder(id),r=readIntent(PENDING_SHEET_KEY);
+    if(!target||target.id!==id||lastOrderId!==id||savedSheetMode||target.generation!==api.checkoutGeneration()||
+       target.token!==sheetGenerationToken||target.birth!==o?.createdAt||target.proof!==o?.chatToken||
+       (target.receiptId&&(r?.orderId!==id||r.requestId!==target.receiptId))){closeShare();return false;}
+    if(pendingReceiptChannel(o)){closeShare();void openChat(id,false,true);return false;}
+    return true;
+  }
   function closeShare() {
-    show(shareModal,false);shareId='';
+    show(shareModal,false);shareId='';shareTarget=null;
     if (!visible(sheetModal)) unlockBody();
   }
   window.openOrderShareChooser_=orderId=>{
     const order=getOrder(orderId);
     const publicReceipt=currentPhoneAddonReceipt_(orderId);
+    if(pendingReceiptChannel(order)){void openChat(orderId,false,true);return;}
     if (!api.proof(order)&&!publicReceipt) return showToast('Заказ ещё не подтверждён.');
     if (order?.syncState==='unavailable') return showToast('Заказ больше не доступен.');
     shareId=orderId;
+    const r=readIntent(PENDING_SHEET_KEY);
+    shareTarget={id:orderId,receiptId:r?.orderId===orderId?r.requestId:'',generation:api.checkoutGeneration(),
+      token:sheetGenerationToken,birth:order?.createdAt,proof:order?.chatToken};
     $('shareChannelTitle').textContent=publicReceipt?'Куда отправить дозаказ?':'Куда отправить заказ?';
     $('chooseInternalChat').querySelector('small').textContent=publicReceipt&&!api.proof(order)
       ?'Сначала подтвердите доступ к заказу. Затем откроется чат.'
@@ -9268,6 +9459,7 @@ document.addEventListener("click", (e) => {
   $('closeShareChannel').addEventListener('click',closeShare);
   shareModal.addEventListener('click',event=>{if(event.target===shareModal)closeShare();});
   $('chooseMaxChannel').addEventListener('click',()=>{
+    if(!canChooseDisplayedChannel())return;
     const selected=getOrder(shareId),publicReceipt=currentPhoneAddonReceipt_(shareId);
     if (!generatedFile || (!api.proof(selected)&&!publicReceipt)) return;
     if (selected?.syncState==='unavailable') return showToast('Заказ больше не доступен.');
@@ -9288,6 +9480,7 @@ document.addEventListener("click", (e) => {
   }
   window.finishFlowerSharedReceipt_=()=>finishReceipt(false); // own receipt removed before native share; never remove a newer receipt
   $('chooseInternalChat').addEventListener('click',()=>{
+    if(!canChooseDisplayedChannel())return;
     const id=shareId,publicReceipt=currentPhoneAddonReceipt_(id);
     if (!id) return;
     closeShare();
@@ -9499,7 +9692,7 @@ document.addEventListener("click", (e) => {
       closing?.attachmentUrls?.clear();
       if(session)return; // A newly opened chat owns the shared message panel.
       messagesEl.replaceChildren();
-      syncRealtimeWatches();
+      syncRealtimeWatches();scheduleRealtimeFlush();
       if(keepReceipt)return;
       restoreCatalogAfterChat();
       if(toList&&visible($('savedOrdersModal'))&&!window.flowerChatSummariesFresh_?.())void refreshSummaries();
@@ -9520,7 +9713,9 @@ document.addEventListener("click", (e) => {
     if(api.clientChatClosed())return showToast('Срок переписки этого сезона закончился.');
     const order=getOrder(orderId),access=api.proof(order);
     if (!access || order.syncState==='unavailable') return showToast('Заказ недоступен.');
-    const receiptPending=fromReceipt && !savedSheetMode && visible(sheetModal) && lastOrderId===orderId;
+    const existingReceipt=pendingReceiptChannel(order);
+    const receiptPending=!savedSheetMode&&lastOrderId===orderId&&(Boolean(existingReceipt)||(fromReceipt&&visible(sheetModal)));
+    const resumed=receiptPending?existingReceipt:pendingChannel(order,'details');
     if (visible(sheetModal) && !receiptPending) return;
     let addonReceipt=null,addonPreviewReceipt=null;
     if(receiptPending&&String($('sheetTitle').textContent||'').trim().startsWith('ДОЗАКАЗ')){
@@ -9557,12 +9752,16 @@ document.addEventListener("click", (e) => {
         if(receipt?.orderId===orderId)receiptRequestId=receipt.requestId||'';
       }catch{}
     }
-    const current={access,receiptPending,receiptRequestId,receiptKey:PENDING_SHEET_KEY,addonReceipt,addonPreviewReceipt,busy:false,loading:false,active:order.chatActive===true,canCompose:!receiptPending,historyVerified:cacheReady||verifiedCache,
+    const current={access,birth:order.createdAt,scope:api.checkoutGeneration(),receiptPending,receiptRequestId,receiptKey:PENDING_SHEET_KEY,addonReceipt,addonPreviewReceipt,busy:false,loading:false,active:order.chatActive===true,canCompose:!receiptPending,historyVerified:cacheReady||verifiedCache,
       pollFailures:0,historyEpoch:0,lastActivityAt:Date.now(),warning:false,file:null,
       hasHistory:false,usedBytes:null,
       firstChatDraft:explicit&&receiptPending&&!addonReceipt&&order.syncState==='confirmed',
       pushWelcomeNeedsFirstMessage:(explicit&&receiptPending&&!addonReceipt)||
         (order.contactChannel==='max'&&!order.chatActive&&!receiptPending)};
+    if(resumed){
+      current.reliableKey=resumed.k;current.reliableId=resumed.j.id;current.historyEpoch++;
+      if(resumed.j.kind==='details'){current.detailsPending=true;current.startChoice=true;}
+    }
     session=current;input.value='';fileInput.value='';messagesEl.replaceChildren();
     syncRealtimeWatches(); // Promote this order into the same bounded realtime window.
     $('orderChatFilePreview').hidden=true;$('orderChatMaxWarning').hidden=true;
@@ -9586,6 +9785,10 @@ document.addEventListener("click", (e) => {
       rememberRead(order);
     }
     refreshAttachmentHint(current);configureComposer(current);
+    if(resumed){
+      void requestReliableActivation(current,resumed.j.kind==='details'?'chat_payment_details':'chat_activate');
+      return;
+    }
     if (!receiptPending&&order.contactChannel==='max'&&!order.chatActive) {
       if(!order.contactChannelSynced){try{void kickIntent(armIntent(order,'max'));}catch{} } // Only this owner's existing explicit choice, no startup fan-out.
       current.warning=true;$('orderChatLoading').hidden=true;$('orderChatMaxWarning').hidden=false;
@@ -9602,8 +9805,7 @@ document.addEventListener("click", (e) => {
       void markChatRead(current);void maybeShowChatPush(current);
     }else{
       // A new/empty cache or an actual connection gap needs reconciliation.
-      // Consume a queued signal here rather than making an identical second call.
-      realtimeDirty.delete(orderId);
+      // loadChat consumes a queued signal only when a fresh history request starts.
       void loadChat(current,receiptPending?'chat_activate':'chat_history');
     }
   }
@@ -9793,7 +9995,12 @@ document.addEventListener("click", (e) => {
     new MutationObserver(()=>{if(visible(savedModal)&&chatPushSupported()&&Notification.permission==='granted')void prepareChatPush();})
       .observe(savedModal,{attributes:true,attributeFilter:['style','aria-hidden','hidden']});
   }
-  $('closeOrderChat').addEventListener('click',()=>visible($('orderChatAttachmentViewer'))?closeAttachmentViewer():closeChat());
+  $('closeOrderChat').addEventListener('click',()=>{
+    if(visible($('orderChatAttachmentViewer')))return closeAttachmentViewer();
+    const c=session;
+    if(c&&Date.now()<c.backGateUntil&&(c.reliableKey||c.peerGate||!c.historyVerified||!c.active||c.receiptPending||c.detailsPending||c.initialWaiting))return;
+    closeChat(); // Only this arrow waits; forced close and OS navigation still work.
+  });
   $('closeOrderChatAttachment').addEventListener('click',closeAttachmentViewer);
   $('orderChatMaxBack').addEventListener('click',()=>closeChat());
   $('orderChatMaxContinue').addEventListener('click',()=>{
@@ -10175,6 +10382,7 @@ document.addEventListener("click", (e) => {
     renderHistory(current,current.initialHistory||[]);
     configureComposer(current);
     if(!current.initialWaiting){
+      scheduleRealtimeFlush();
       queueChatDrain(current,0);
       void markChatRead(current);
       void maybeShowChatPush(current);
@@ -10440,6 +10648,8 @@ document.addEventListener("click", (e) => {
     const owner=getOrder(current.access.orderId);
     if (!owner||owner.chatToken!==current.access.chatToken||owner.syncState==='unavailable')return;
     const serverRows=validatedChatRows(result.messages,current.access);
+    const peerConfirmed=current.peerGate&&result.messagesMode==='full'&&result.order.createdAt===current.birth&&
+      result.summary.isActive===true&&api.paymentSatisfied(result,!api.nativeAuthority());
     if(result.messagesMode==='delta'){
       const cached=readCachedChat(current.access);
       if(!cached?.active||!result._historyBase||!cached.messages.some(row=>row.messageId===result._historyBase))
@@ -10486,6 +10696,7 @@ document.addEventListener("click", (e) => {
     current.unread=Math.max(outstanding,reconciled?Number(summaryView(reconciled).unread)||0:0);
     if(current.active&&!current.initialWaiting&&!document.hidden)rememberRead(getOrder(current.access.orderId));
     renderHistory(current,result.messages);
+    if(peerConfirmed)current.peerGate=false;
     saveConfirmedHistory(current.access,result);
     refreshAttachmentHint(current);
     pullPendingRealtimeText(current);
@@ -10503,7 +10714,7 @@ document.addEventListener("click", (e) => {
       }
       const pending=readPendingChat(current.access.orderId);
       showChatError('');
-      configureComposer(current);
+      configureComposer(current);scheduleRealtimeFlush();
       if(pending&&!pending.invalid){
         // A text queued during activation takes priority over chat_read.
         if(firstActivation&&!pending.attachment){
@@ -10519,25 +10730,28 @@ document.addEventListener("click", (e) => {
   async function loadChat(current,action=current.detailsPending?'chat_payment_details':current.receiptPending?'chat_activate':'chat_history',manualActivation=false) {
     if (session!==current||current.warning)return;
     if(action==='chat_activate'||action==='chat_payment_details')return requestReliableActivation(current,action,manualActivation);
-    if(current.loading||current.busy||current.reliableKey||document.hidden)return;
-    const owner=getOrder(current.access.orderId);
-    if(!owner||owner.chatToken!==current.access.chatToken||owner.syncState==='unavailable')return;
+    if(current.loading||current.busy||current.reliableKey||document.hidden||navigator.onLine===false)return;
+    const owner=currentRealtimeOrder(current);
+    if(!owner)return;
     stopChatPolling();
     current.loading=true;
     const epoch=current.historyEpoch;
     const syncWatch=healthyChatWatch(current.access),syncGeneration=syncWatch?.generation;
     if (!current.hasHistory) $('orderChatLoading').hidden=false;
     configureComposer(current);
-    const before=getOrder(current.access.orderId);
+    const before=owner;
     try {
+      // A joined request may predate the current SSE signal. Leave it queued in
+      // that case; one fresh authoritative read follows, never a parallel read.
+      if(!historyRequests.has(historyRequestKey(current.access)))consumeRealtimeSignals(current.access.orderId);
       const result=await fetchChatHistory(current.access);
-      if(session!==current||current.historyEpoch!==epoch)return;
+      if(session!==current||current.historyEpoch!==epoch||currentRealtimeOrder(current)?.createdAt!==before.createdAt)return;
       await acceptHistory(current,result);
       if(session===current&&current.historyEpoch===epoch&&current.historyVerified&&
          syncWatch&&healthyChatWatch(current.access)===syncWatch&&syncWatch.generation===syncGeneration&&
-         !realtimeDirty.has(current.access.orderId))syncWatch.synced=true;
+         !hasRealtimeSignal(current.access.orderId))syncWatch.synced=true;
     } catch (error) {
-      if (session===current&&current.historyEpoch===epoch) {
+      if (session===current&&current.historyEpoch===epoch&&currentRealtimeOrder(current)?.createdAt===before.createdAt) {
         if(current.starterIntro?.mode==='addon')clearStarterIntro(current,true);
         if(error?.code==='ORDER_NOT_FOUND') {
           // Запоздалый ответ не стирает карточку и переписку, если после
@@ -10879,11 +11093,12 @@ document.addEventListener("click", (e) => {
         intro.immediate=true;
         if(intro.eventId)revealStarterReply(session,intro);
       }
-      stopChatPolling();clearTimeout(realtimeTimer);realtimeTimer=null;realtimeDirty.clear();summaryDirty.clear();
+      stopChatPolling();clearTimeout(realtimeTimer);realtimeTimer=null;
       // iOS may suspend SSE in the background without delivering onState(false).
       for(const watch of realtimeWatches.values()){watch.synced=false;watch.summaryKnown=false;watch.pendingTextsPulled=false;}
       return;
     }
+    lastRealtimeResumeAt=Date.now();
     recoverStartupOutbox();
     resumeChannelIntents(event?.type==='online');
     const current=session&&!session.warning?session:null;
@@ -10893,23 +11108,44 @@ document.addEventListener("click", (e) => {
     if(current){
       const watch=healthyChatWatch(current.access);
       if(watch){watch.synced=false;watch.pendingTextsPulled=false;}
-      realtimeDirty.delete(current.access.orderId);
       pullPendingRealtimeText(current);
       // Reconcile on SSE-ready, or use the existing fallback if it stays down.
       const reconnecting=realtimeWatches.get(current.access.orderId);
       const deferUntilReady=current.historyVerified&&!current.receiptPending&&
         reconnecting?.role==='chat'&&reconnecting.generation>0&&!reconnecting.ready&&reconnecting.access.chatToken===current.access.chatToken;
-      if(current.loading||current.busy)realtimeSignal(current.access.orderId);
+      if(realtimeViewHeld(current))realtimeSignal(current.access.orderId);
       else if(deferUntilReady)scheduleChatPolling(current);
-      else void loadChat(current);
+      else void loadChat(current,'chat_history');
       queueChatDrain(current,0);
     }
-    const others=new Set(backgroundOrderWindow().filter(order=>order.orderId!==current?.access.orderId).map(order=>order.orderId));
-    if(others.size)void refreshSummaries(others);
+    const others=backgroundOrderWindow().filter(order=>order.orderId!==current?.access.orderId);
+    if(summaryRequest){for(const order of others)if(!summaryCovers(order))summarySignal(order.orderId);}
+    else if(others.length)void refreshSummaries(new Set(others.map(order=>order.orderId)));
     for(const waiting of chatOutbox.values())queueChatDrain(waiting,0);
+    scheduleRealtimeFlush();
   }
   document.addEventListener('visibilitychange',resume);
   window.addEventListener('online',resume);
+  // Some browser/PWA foreground transitions only deliver focus. Catch up stale
+  // watches once; a verified healthy SSE connection does not generate reads.
+  let realtimeFocusTimer=null,lastRealtimeResumeAt=0;
+  window.addEventListener('focus',()=>{
+    clearTimeout(realtimeFocusTimer);
+    if(document.hidden||navigator.onLine===false||api.clientChatClosed())return;
+    realtimeFocusTimer=setTimeout(()=>{
+      realtimeFocusTimer=null;
+      if(document.hidden||navigator.onLine===false||api.clientChatClosed()||Date.now()-lastRealtimeResumeAt<1000)return;
+      syncRealtimeWatches();let catchup=false;
+      for(const order of backgroundOrderWindow()){
+        const watch=realtimeWatches.get(order.orderId),current=session?.access.orderId===order.orderId?session:null;
+        if(current&&!current.warning&&(current.active||order.chatActive)){
+          if((!current.historyVerified||!watch?.ready||!watch.synced||order.syncState==='stale')&&!current.loading){realtimeSignal(order.orderId);catchup=true;}
+        }else if(!summaryCovers(order)&&(!watch?.ready||!watch.summaryKnown||order.syncState==='stale')){summarySignal(order.orderId);catchup=true;}
+      }
+      if(catchup)lastRealtimeResumeAt=Date.now();
+      scheduleRealtimeFlush();
+    },180);
+  });
   function savedOrdersFromOtherTab() {
     return loadSavedOrders({fromOtherTab:true}).map(incoming=>{
       const cachedState=incoming.syncState;
@@ -11026,6 +11262,7 @@ document.addEventListener("click", (e) => {
   // A retired/closed page must still learn about a new generation once on open.
   if(api.clientChatClosed()&&(savedOrders.length||api.clientCacheRetired()))void api.getConfig().catch(()=>{});
   setTimeout(recoverStartupOutbox,0);
+  if(!savedSheetMode&&visible(sheetModal)&&pendingReceiptChannel(getOrder(lastOrderId)))void openChat(lastOrderId,false,true);
   setTimeout(()=>resumeChannelIntents(true),0);
   window.addEventListener('pageshow',e=>resumeChannelIntents(e.persisted===true));
   queueMicrotask(openNotificationChat);

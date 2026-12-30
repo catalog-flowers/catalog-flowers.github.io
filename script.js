@@ -1483,6 +1483,17 @@ function flowerPhotoFallback(img, original, placeholder) {
       storedCheckoutGeneration()===pageCheckoutGeneration&&lastOpenLookupAt>0&&age>=0&&age<120000&&
       lastOpenLookupPhone!==''&&lastOpenLookupPhone===normalizeComparablePhone(phone);
   }
+  // Fast known-device checkout: an actual open lookup or the original 15s
+  // CONFIG cache can cover the client-side preflight. The normal server still
+  // checks preparation, checkout generation, F1, identity and basket.
+  function knownNormalConfigHint(phone,generation,proof){
+    if(!pageCheckoutGeneration||generation!==pageCheckoutGeneration||!checkoutScopeCurrent()||
+       !isOrderId(proof?.orderId)||!isToken(proof?.chatToken))return false;
+    if(cachedConfig&&(!cachedConfig.prepared||!cachedConfig.ordersEnabled))return false;
+    const age=Date.now()-configAt;
+    return checkoutHint(phone)||Boolean(cachedConfig?.prepared===true&&cachedConfig?.ordersEnabled===true&&
+      cachedConfig.checkoutGeneration===generation&&age>=0&&age<15000);
+  }
   // Both attempts can promote an already-running short read; no parallel config GET.
   // Never retry an invalid contract, unknown authority or a closed season.
   async function checkoutConfig(){
@@ -1500,7 +1511,7 @@ function flowerPhotoFallback(img, original, placeholder) {
       }
     }
   }
-  async function sheetPost(action, payload, {timeoutMs = 30000, retry = false, lookupDeadline=0, lookupCurrent=null} = {}) {
+  async function sheetPost(action, payload, {timeoutMs = 30000, retry = false, lookupDeadline=0, lookupCurrent=null, knownNormal=false} = {}) {
     if (!actions.has(action)) throw failure('Неизвестное действие каталога цветов.');
     // Chat / realtime requests are authenticated and checked by Apps Script.
     // A separate public settings request must not delay every chat operation.
@@ -1514,7 +1525,9 @@ function flowerPhotoFallback(img, original, placeholder) {
         // exact durable request must be able to retrieve its receipt even if F1 closed.
         // Legacy (empty) / rejected scopes still use the full authoritative config.
         const pinned=pageCheckoutGeneration&&storedCheckoutGeneration()===pageCheckoutGeneration&&!checkoutRejected();
-        config=pinned&&(action==='order_lookup'||retry||checkoutHint(payload?.phone))
+        config=pinned&&(action==='order_lookup'||retry||checkoutHint(payload?.phone)||
+          (action==='order_submit'&&knownNormal===true&&payload.mode==='normal'&&
+           knownNormalConfigHint(payload.phone,payload.checkoutGeneration,payload.customerOrderProof)))
           ? {prepared:true,ordersEnabled:action==='order_submit',checkoutGeneration:pageCheckoutGeneration}
           : action==='order_submit' ? await checkoutConfig() : await getConfig({fresh:checkoutRejected(),lookupDeadline,checkoutRead:action==='order_lookup'});
         if(action==='order_lookup')lastOpenLookupAt=0;
@@ -1839,7 +1852,7 @@ function flowerPhotoFallback(img, original, placeholder) {
     }
     return order.statusLabel || '';
   }
-  window.FlowerOrders=Object.freeze({isOnline:!!endpoint,source,ordersSource,seasonId,getConfig,checkoutConfig,checkoutHint,post,lookup,requestId,
+  window.FlowerOrders=Object.freeze({isOnline:!!endpoint,source,ordersSource,seasonId,getConfig,checkoutConfig,checkoutHint,knownNormalConfigHint,post,lookup,requestId,
     orderPayload,mergeOrder,reconcileSummaries,proof,proofs,isOrderId,normalizeOrderId,isToken,statusText,receivingCity,isTemporaryReadFailure,nativeAuthority,nativeEpoch,paymentSatisfied,prewarmChatAccess,checkoutGeneration,checkoutScopeCurrent,checkoutScopedKey,clientCacheRetired,clientChatClosed,rememberAttachmentCacheName,assertClientCacheActive});
 })();
 ;
@@ -2648,7 +2661,7 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 12000) {
   }
 }
 
-async function sendOrderWithRecovery(orderPayload, onRecovery, retry = false) {
+async function sendOrderWithRecovery(orderPayload, onRecovery, retry = false, knownNormal = false) {
   const requestBody = JSON.stringify(orderPayload);
   const requestOptions = {
     method: "POST",
@@ -2663,7 +2676,7 @@ async function sendOrderWithRecovery(orderPayload, onRecovery, retry = false) {
       "SERVER_UNAVAILABLE", "ORDERS_CONFIG_UNAVAILABLE", "CHAT_UNAVAILABLE"].includes(code);
     let result;
     try {
-      result = await window.FlowerOrders.post("order_submit", orderPayload, {timeoutMs:initialTimeout,retry});
+      result = await window.FlowerOrders.post("order_submit", orderPayload, {timeoutMs:initialTimeout,retry,knownNormal});
       // The Sheets transaction may already have committed. Verify by replaying
       // the same persisted request once; a different ID could duplicate it.
       const uncertainWrite = result?.success === false &&
@@ -2960,6 +2973,7 @@ function closeTopDialogFromKeyboard(dialog) {
   else if (dialog.id === "orderChatModal") document.getElementById("closeOrderChat").click();
   else if (dialog.id === "restoreOrderModal") document.getElementById("closeRestoreOrder").click();
   else if (dialog.id === "clientModal") {
+    knownCheckoutChoice=null;
     dialog.style.display = "none";
     checkoutModal.style.display = "flex";
     lockBody();
@@ -4902,7 +4916,8 @@ document.getElementById("checkoutBtn").onclick = () => {
   });
 };
 
-async function checkFreshOrderAvailability(phone) {
+async function checkFreshOrderAvailability(phone,knownChoice=null) {
+  if(knownChoice&&window.FlowerOrders.knownNormalConfigHint(phone,knownChoice.generation,knownChoice.proof))return;
   if(window.FlowerOrders.checkoutHint(phone))return; // same phone/scope, still within 120 s; F1 remains server-side
   let config;
   try {
@@ -4964,6 +4979,7 @@ document.body.appendChild(blocker);
 
   const pendingRequest = options.pendingRequest || readPendingOrderRequest();
   const pendingPayload = getPendingOrderPayload(pendingRequest);
+  const knownChoice=!pendingRequest&&orderMode==="normal"?options.knownChoice:null;
 
   let name = pendingPayload
     ? String(pendingPayload.name || "").trim()
@@ -4991,7 +5007,7 @@ document.body.appendChild(blocker);
     const savedOrder = savedOrders.find(order => customer?.orders?.some(entry => entry.orderId === order.orderId) &&
       window.FlowerOrders.proof(order)) || savedOrders.find(order => order.syncState !== "unavailable" &&
         samePhone(order.phone) && window.FlowerOrders.proof(order));
-    customerOrderProof = window.FlowerOrders.proof(savedOrder);
+    customerOrderProof = knownChoice?.proof || window.FlowerOrders.proof(savedOrder);
     // Подтверждённое имя нельзя заменить новым вводом. Без подтверждения
     // сервер примет только совпадающее с первым заказом имя.
     if (customer?.name) name = customer.name;
@@ -5029,7 +5045,9 @@ document.body.appendChild(blocker);
   let orderPayload, clientRequestId;
   try {
     if (pendingRequest && !pendingPayload) throw new Error("Не удалось прочитать прежнюю отправку.");
-    if (!pendingRequest) await checkFreshOrderAvailability(phone);
+    if (!pendingRequest) await checkFreshOrderAvailability(phone,knownChoice);
+    if(knownChoice&&(!knownCheckoutChoiceCurrent_(knownChoice)||readPendingOrderRequest()))
+      throw new Error("Проверьте данные заказа и продолжите оформление.");
     orderPayload = pendingPayload ? {...pendingPayload} : window.FlowerOrders.orderPayload({
       name,phone,pickup:pickupText,mode:orderMode,selectedOrderId,
       chatToken:phoneAddon?undefined:selectedProof?.chatToken,phoneAddon,customerOrderProof,orderLabel,items:submittedItems,
@@ -5058,7 +5076,7 @@ document.body.appendChild(blocker);
       ? "Проверяем подтверждение дозаказа…"
       : "Проверяем подтверждение заказа…";
     orderSubmitError.hidden = false;
-  }, Boolean(pendingRequest))
+  }, Boolean(pendingRequest),Boolean(knownChoice))
     .then((result) => {
       const resultError = getOrderResultError(result);
       if (resultError) throw resultError;
@@ -5257,6 +5275,7 @@ document.body.appendChild(blocker);
         showToast('Откройте каталог заново.');return;
       }
       if (err?.code === "ORDER_NOT_WRITTEN") {
+        if(knownChoice&&err.serverCode==="CUSTOMER_ACCESS_REQUIRED")knownChoiceDeniedPhone=knownChoice.phone;
         clearClientRequestId(clientRequestId);
         foundClient = null;
         setCheckoutIdentityFieldsVisible(true);
@@ -5298,13 +5317,50 @@ document.body.appendChild(blocker);
 
 /* CREATE ORDER */
 let activePhoneLookup=null;
+let knownCheckoutChoice=null, knownChoiceDeniedPhone='';
+function knownCheckoutProof_(phone){
+  const api=window.FlowerOrders;
+  if(!api.checkoutGeneration()||!api.checkoutScopeCurrent()||phone===knownChoiceDeniedPhone)return null;
+  const matching=savedOrders.filter(order=>
+    normalizeComparablePhone(order.phone)===normalizeComparablePhone(phone)&&api.proof(order));
+  if(!matching.length||matching.some(order=>order.syncState!=='confirmed'||order.cachedStatusUnverified||
+     typeof order.name!=='string'||!order.name||order.name!==matching[0].name||
+     !Number.isFinite(Date.parse(order.createdAt))))return null;
+  // Oldest confirmed own card. The server still checks the current canonical identity.
+  const oldest=matching.slice().sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt))[0];
+  return api.proof(oldest);
+}
+function knownCheckoutChoiceCurrent_(choice){
+  if(!choice||choice.phone!==phoneInput.value.trim().replace(/\D/g,'')||
+     choice.name!==nameInput.value.trim()||choice.pickup!==getReceivingText()||
+     choice.generation!==window.FlowerOrders.checkoutGeneration())return false;
+  const proof=knownCheckoutProof_(choice.phone);
+  return Boolean(proof&&proof.orderId===choice.proof.orderId&&proof.chatToken===choice.proof.chatToken);
+}
+function showKnownCheckoutChoice_(phone){
+  const api=window.FlowerOrders,proof=knownCheckoutProof_(phone),generation=api.checkoutGeneration();
+  if(!proof||!api.knownNormalConfigHint(phone,generation,proof))return false;
+  knownCheckoutChoice={phone,generation,proof,name:nameInput.value.trim(),pickup:getReceivingText()};
+  foundClient=null;clientOrders=[];
+  // No cached order details are presented as fresh server facts.
+  document.getElementById("clientFoundTitle").textContent="Как оформить корзину?";
+  document.getElementById("clientFoundInfo").innerHTML=
+    '<div class="client-info-card"><div class="client-row"><span class="client-icon phone-icon"></span>'+
+    '<span>'+escapeHtml(formatPhone(phone))+'</span></div></div>';
+  const addon=document.getElementById("addonOrderBtn");
+  addon.hidden=false;addon.style.display="";
+  document.getElementById("clientModal").style.display="flex";
+  lockBody();
+  return true;
+}
 function leaveReadOnlyCheckout(){
   if(!activePhoneLookup)return false; // Preserve the existing lock on a submitted order.
   activePhoneLookup=null;orderSending=false;resetCheckoutSubmitButton();return true;
 }
 
 
-document.getElementById("createOrderBtn").onclick = async () => {
+document.getElementById("createOrderBtn").onclick = () => runCheckoutChoice_();
+async function runCheckoutChoice_({forAddon=false}={}) {
   if (!ONLINE_ORDERS || orderSending) return;
   const pendingRequest = readPendingOrderRequest();
   if (pendingRequest && getPendingOrderPayload(pendingRequest)) {
@@ -5317,13 +5373,17 @@ document.getElementById("createOrderBtn").onclick = async () => {
   }
   if (!validateCheckoutForm()) return;
   if (!cart.length) { showToast("Добавьте цветы в корзину."); return; }
+  knownCheckoutChoice=null;
   foundClient = null;
+  clientOrders=[];
   orderMode = "normal";
   selectedOrderId = null;
   selectedOrderColumn = null;
   orderLabel = "";
 
   const phone = document.getElementById("clientPhone").value.trim().replace(/\D/g, "");
+  document.getElementById("clientFoundTitle").textContent="Найден предыдущий заказ";
+  if(!forAddon&&showKnownCheckoutChoice_(phone))return;
 
   orderSending = true;
 
@@ -5458,7 +5518,11 @@ ${city ? `<div class="client-row">
       btn.disabled = false;
   btn.removeAttribute("aria-busy");
 
-  btn.innerHTML = "Создать заказ";
+      btn.innerHTML = "Создать заказ";
+      if(forAddon){
+        if(getAddonEligibleOrders_().length)startSelectedAddon_();
+        else showToast("Нет заказов для дозаказа. Можно оформить отдельный заказ.");
+      }
       return;
     }
   } catch (err) {
@@ -5503,11 +5567,13 @@ ${city ? `<div class="client-row">
   orderMode = "normal";
 
   orderSending = false;
-
+  if(forAddon){
+    resetCheckoutSubmitButton();
+    showToast("Нет заказов для дозаказа. Можно оформить отдельный заказ.");
+    return;
+  }
   await submitOrder();
-
-  return;
-};
+}
 
 /* SAVE */
 
@@ -5731,6 +5797,7 @@ function closeCartToCatalog(restorePosition = false) {
 }
 function closeCheckoutToCatalog() {
   if (checkoutOpening||(orderSending&&!leaveReadOnlyCheckout())) return;
+  knownCheckoutChoice=null;
   closeFlowerOverlay(checkoutModal, () => {
     checkoutModal.style.display = "none";
     unlockBody();
@@ -5879,13 +5946,13 @@ function orderRecoveryHint_(pending) {
     ? 'Заказ пока не подтверждён. Отправка и корзина сохранены. Проверьте связь и нажмите «Повторить сейчас».'
     : 'Подтверждение пока не получено. Отправка сохранена. Проверим её при возвращении связи или следующем открытии.';
 }
-function sendOrJoinPendingFlowerOrder_(payload,onRecovery,retry) {
+function sendOrJoinPendingFlowerOrder_(payload,onRecovery,retry,knownNormal=false) {
   const flight=flowerOrderRecoveryFlight_;
   if(flight&&flight.key===PENDING_ORDER_REQUEST_KEY&&flight.id===payload.clientRequestId&&
      flight.signature===getOrderRequestSignature(payload)) {
     flight.claimed=true;return flight.task;
   }
-  return sendOrderWithRecovery(payload,onRecovery,retry);
+  return sendOrderWithRecovery(payload,onRecovery,retry,knownNormal);
 }
 function releaseFlowerOrderFlight_(flight) {
   flight.observer?.disconnect();
@@ -5946,6 +6013,7 @@ function resumePendingFlowerOrder(openCheckout = false, explicit = false) {
 }
 
 function resetCheckoutAfterSuccessfulOrder() {
+  knownCheckoutChoice=null;
   orderSending = false;
   foundClient = null;
   clientOrders = [];
@@ -7761,6 +7829,7 @@ function updateAddonOrderAvailability_() {
 }
 
 newOrderBtn.onclick = () => window.FlowerUI.afterPanelPress(newOrderBtn, () => {
+  if(orderSending||!isDialogVisible(document.getElementById("clientModal")))return;
   selectedOrderId = null;
   selectedOrderColumn = null;
   orderMode = "normal";
@@ -7780,6 +7849,16 @@ document.getElementById("closeOrderLabelModal").onclick = () => {
 };
 
 document.getElementById("createLabeledOrderBtn").onclick = () => {
+  if(orderSending||!isDialogVisible(document.getElementById("orderLabelModal")))return;
+  const choice=knownCheckoutChoice;
+  knownCheckoutChoice=null;
+  if(choice&&!knownCheckoutChoiceCurrent_(choice)){
+    document.getElementById("orderLabelModal").style.display="none";
+    document.getElementById("clientModal").style.display="none";
+    resetCheckoutSubmitButton();
+    showToast("Проверьте данные заказа и продолжите оформление.");
+    return;
+  }
   orderLabel = document.getElementById("orderLabelInput").value.trim();
 
   orderMode = "normal";
@@ -7788,10 +7867,26 @@ document.getElementById("createLabeledOrderBtn").onclick = () => {
 
   document.getElementById("orderLabelModal").style.display = "none";
 
-  submitOrder();
+  submitOrder({knownChoice:choice});
 };
 
 document.getElementById("addonOrderBtn").onclick = () => {
+  if(orderSending||!isDialogVisible(document.getElementById("clientModal")))return;
+  if(knownCheckoutChoice){
+    const choice=knownCheckoutChoice;
+    knownCheckoutChoice=null;
+    document.getElementById("clientModal").style.display="none";
+    if(!knownCheckoutChoiceCurrent_(choice)){
+      resetCheckoutSubmitButton();
+      showToast("Проверьте данные заказа и продолжите оформление.");
+      return;
+    }
+    void runCheckoutChoice_({forAddon:true});
+    return;
+  }
+  startSelectedAddon_();
+};
+function startSelectedAddon_(){
   const eligibleOrders = getAddonEligibleOrders_();
   if (!eligibleOrders.length) {
     showToast("Нет заказов для дозаказа. Оформите новый заказ.");
@@ -7810,7 +7905,7 @@ document.getElementById("addonOrderBtn").onclick = () => {
   }
 
   window.FlowerUI.afterPanelPress(document.getElementById("addonOrderBtn"), showOrderSelectModal);
-};
+}
 
 function showOrderSelectModal() {
   document.getElementById("closeOrderSelectBtn").onclick = () => {
@@ -7880,6 +7975,7 @@ document.getElementById("cartBackBtn").onclick = () => closeCartToCatalog(true);
 document.getElementById("checkoutBackBtn").onclick = () => {
   if (checkoutOpening || !isDialogVisible(checkoutModal) ||
       checkoutModal.classList.contains("flower-overlay-closing") || (orderSending&&!leaveReadOnlyCheckout())) return;
+  knownCheckoutChoice=null;
   // The destination is another modal: swap synchronously, keep the body locked.
   cartBox.classList.remove("modal-open-heavy", "modal-open-medium");
   checkoutModal.style.display = "none";

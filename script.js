@@ -4917,8 +4917,8 @@ document.getElementById("checkoutBtn").onclick = () => {
 };
 
 async function checkFreshOrderAvailability(phone,knownChoice=null) {
-  if(knownChoice&&window.FlowerOrders.knownNormalConfigHint(phone,knownChoice.generation,knownChoice.proof))return;
-  if(window.FlowerOrders.checkoutHint(phone))return; // same phone/scope, still within 120 s; F1 remains server-side
+  if(knownChoice?window.FlowerOrders.knownNormalConfigHint(phone,knownChoice.generation,knownChoice.proof):
+     window.FlowerOrders.checkoutHint(phone))return; // existing actual open hints only; F1 remains server-side
   let config;
   try {
     config = await window.FlowerOrders.checkoutConfig();
@@ -5275,7 +5275,7 @@ document.body.appendChild(blocker);
         showToast('Откройте каталог заново.');return;
       }
       if (err?.code === "ORDER_NOT_WRITTEN") {
-        if(knownChoice&&err.serverCode==="CUSTOMER_ACCESS_REQUIRED")knownChoiceDeniedPhone=knownChoice.phone;
+        if(knownChoice&&err.serverCode==="CUSTOMER_ACCESS_REQUIRED")knownChoiceDeniedPhones.add(knownChoice.phone);
         clearClientRequestId(clientRequestId);
         foundClient = null;
         setCheckoutIdentityFieldsVisible(true);
@@ -5317,29 +5317,32 @@ document.body.appendChild(blocker);
 
 /* CREATE ORDER */
 let activePhoneLookup=null;
-let knownCheckoutChoice=null, knownChoiceDeniedPhone='';
-function knownCheckoutProof_(phone){
+let knownCheckoutChoice=null;
+const knownChoiceDeniedPhones=new Set();
+function knownCheckoutProof_(phone,expected=null){
   const api=window.FlowerOrders;
-  if(!api.checkoutGeneration()||!api.checkoutScopeCurrent()||phone===knownChoiceDeniedPhone)return null;
+  if(!api.checkoutGeneration()||!api.checkoutScopeCurrent()||knownChoiceDeniedPhones.has(phone))return null;
+  // Uncertain siblings are not evidence of identity. A current own confirmed
+  // card is enough for the neutral choice; the server decides canonical identity.
   const matching=savedOrders.filter(order=>
-    normalizeComparablePhone(order.phone)===normalizeComparablePhone(phone)&&api.proof(order));
-  if(!matching.length||matching.some(order=>order.syncState!=='confirmed'||order.cachedStatusUnverified||
-     typeof order.name!=='string'||!order.name||order.name!==matching[0].name||
-     !Number.isFinite(Date.parse(order.createdAt))))return null;
-  // Oldest confirmed own card. The server still checks the current canonical identity.
-  const oldest=matching.slice().sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt))[0];
-  return api.proof(oldest);
+    normalizeComparablePhone(order.phone)===normalizeComparablePhone(phone)&&
+    order.syncState==='confirmed'&&!order.cachedStatusUnverified&&api.proof(order));
+  if(!matching.length||matching.some(order=>typeof order.name!=='string'||!order.name||
+     order.name!==matching[0].name||!Number.isFinite(Date.parse(order.createdAt))))return null;
+  // Recheck the exact selected proof, not another sibling which just synced.
+  const card=expected?matching.find(order=>order.orderId===expected.orderId&&order.chatToken===expected.chatToken):
+    matching.slice().sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt))[0];
+  return api.proof(card);
 }
 function knownCheckoutChoiceCurrent_(choice){
   if(!choice||choice.phone!==phoneInput.value.trim().replace(/\D/g,'')||
      choice.name!==nameInput.value.trim()||choice.pickup!==getReceivingText()||
      choice.generation!==window.FlowerOrders.checkoutGeneration())return false;
-  const proof=knownCheckoutProof_(choice.phone);
-  return Boolean(proof&&proof.orderId===choice.proof.orderId&&proof.chatToken===choice.proof.chatToken);
+  return Boolean(knownCheckoutProof_(choice.phone,choice.proof));
 }
 function showKnownCheckoutChoice_(phone){
   const api=window.FlowerOrders,proof=knownCheckoutProof_(phone),generation=api.checkoutGeneration();
-  if(!proof||!api.knownNormalConfigHint(phone,generation,proof))return false;
+  if(!proof)return false; // Choice is not authorization; submit still checks current availability.
   knownCheckoutChoice={phone,generation,proof,name:nameInput.value.trim(),pickup:getReceivingText()};
   foundClient=null;clientOrders=[];
   // No cached order details are presented as fresh server facts.

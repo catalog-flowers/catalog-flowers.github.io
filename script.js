@@ -5399,12 +5399,13 @@ async function runCheckoutChoice_() {
       replaceOnlineSavedOrders(confirmed);
       orderSending = false;
 
-      // Имя профиля подтверждает сервер, а не текущий текст поля.
-      // При поиске только по телефону чужое имя не раскрывается.
       const verifiedCustomerName = data.customerNameVerified === true &&
         typeof data.name === "string" ? data.name.trim() : "";
-      foundClient = {...data,name:verifiedCustomerName,phone,pickup:data.pickup ?? ""};
-      if (verifiedCustomerName) nameInput.value = verifiedCustomerName;
+      const customerName = typeof data.customerProfile?.name === "string"
+        ? data.customerProfile.name.trim() : verifiedCustomerName;
+      const pickup = window.FlowerOrders.receivingCity(data.customerProfile?.city ?? data.pickup);
+      foundClient = {...data,name:customerName,phone,pickup};
+      if (customerName) nameInput.value = customerName;
       clientOrders = data.orders.map(entry => ({
         ...entry, totalQty:entry.order.itemCount, issued:entry.order.issued,
       }));
@@ -5418,7 +5419,7 @@ async function runCheckoutChoice_() {
           ...(old?{order:old,label:old.orderLabel,totalQty:old.totalItems}:{phoneAddon:true})});
       }
       updateAddonOrderAvailability_();
-      renderCheckoutClient_({phone,name:verifiedCustomerName,pickup:window.FlowerOrders.receivingCity(data.pickup),
+      renderCheckoutClient_({phone,name:customerName,pickup,
         count:hasCustomerCount?data.customerOrderCount:clientOrders.length,nextOrderNumber:data.customerNextOrderNumber});
       document.getElementById("clientModal").style.display = "flex";
       lockBody();

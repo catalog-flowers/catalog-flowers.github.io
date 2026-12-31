@@ -6967,6 +6967,8 @@ function openSavedOrders(options={}) {
   if(options.origin?.isConnected)dialogFocusReturn.set(modal,options.origin);
   animateSavedOrdersFrom(modal,options.origin);
   if (options.skipRefresh!==true) requestAnimationFrame(()=>setTimeout(()=>{
+    if(ONLINE_ORDERS&&savedOrders.some(order=>order.syncState==='unavailable'))
+      void window.FlowerOrders.getConfig().catch(()=>{});
     if(!window.flowerChatSummariesFresh_?.())void window.refreshChatSummaries_?.();
   },0));
 }
@@ -8264,7 +8266,7 @@ document.addEventListener("click", (e) => {
   const readMessagesKey = orderId => api.checkoutScopedKey('flowerChatReadV1:'+api.seasonId+':'+orderId);
   const READ_MESSAGE_LIMIT=64;
   let summaryRequest = null, session = null, shareId = '', listSignature = '', detailSignature = '';
-  let summaryFallbackFailures=0,summaryFallbackAfter=0;
+  let summaryFallbackFailures=0,summaryFallbackAfter=0,lastSummarySeasonCheckAt=-Infinity;
   let chatPollTimer = null;
   const realtimeWatches=new Map(), realtimeDirty=new Set(), summaryDirty=new Set(), realtimePayments=new Map();
   // Message, preview and unread share the same order-scoped realtime facts.
@@ -9350,6 +9352,13 @@ document.addEventListener("click", (e) => {
         const orders=api.proofs(requested).map(access=>watchesAtStart.get(access.orderId)?.scope
           ?{...access,paymentProjectionVersion:1}:access);
         const result=await api.post('chat_summaries',{orders});
+        // A season reset revokes the old order proofs. Confirm the new scope
+        // through CONFIG before treating those failures as individual orders.
+        if(Date.now()-lastSummarySeasonCheckAt>=30000&&Array.isArray(result.summaryFailures)&&
+           result.summaryFailures.some(entry=>['CHAT_ACCESS_DENIED','ORDER_NOT_FOUND','CHAT3_EPOCH_MISMATCH'].includes(entry?.code))){
+          lastSummarySeasonCheckAt=Date.now();
+          try{await api.getConfig({fresh:true});}catch(error){if(error?.code==='SEASON_UPDATED')throw error;}
+        }
         summaryFallbackFailures=0;summaryFallbackAfter=0;
         replaceReconciledOrders(api.reconcileSummaries(savedOrders,requested,result));
         for(const entry of result.summaries||[]){
@@ -9365,6 +9374,7 @@ document.addEventListener("click", (e) => {
           }
         }
       } catch (error) {
+        if(error?.code==='SEASON_UPDATED')return;
         for(const order of requested){const watch=realtimeWatches.get(order.orderId);if(watch)watch.summaryKnown=false;}
         summaryFallbackFailures++;summaryFallbackAfter=Date.now()+Math.min(120000,30000*2**Math.min(summaryFallbackFailures-1,2));
         if(api.isTemporaryReadFailure(error))return;

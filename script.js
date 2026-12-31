@@ -5318,14 +5318,17 @@ document.body.appendChild(blocker);
 let activePhoneLookup=null;
 let knownCheckoutChoice=null;
 const knownChoiceDeniedPhones=new Set();
+function knownCheckoutCards_(phone){
+  const api=window.FlowerOrders,normalized=normalizeComparablePhone(phone);
+  return savedOrders.filter(order=>normalizeComparablePhone(order.phone)===normalized&&
+    order.syncState==='confirmed'&&!order.cachedStatusUnverified&&api.proof(order));
+}
 function knownCheckoutProof_(phone,expected=null){
   const api=window.FlowerOrders;
   if(!api.checkoutGeneration()||!api.checkoutScopeCurrent()||knownChoiceDeniedPhones.has(phone))return null;
   // Uncertain siblings are not evidence of identity. A current own confirmed
   // card is enough for the neutral choice; the server decides canonical identity.
-  const matching=savedOrders.filter(order=>
-    normalizeComparablePhone(order.phone)===normalizeComparablePhone(phone)&&
-    order.syncState==='confirmed'&&!order.cachedStatusUnverified&&api.proof(order));
+  const matching=knownCheckoutCards_(phone);
   if(!matching.length||matching.some(order=>typeof order.name!=='string'||!order.name||
      order.name!==matching[0].name||!Number.isFinite(Date.parse(order.createdAt))))return null;
   // Recheck the exact selected proof, not another sibling which just synced.
@@ -5339,16 +5342,27 @@ function knownCheckoutChoiceCurrent_(choice){
      choice.generation!==window.FlowerOrders.checkoutGeneration())return false;
   return Boolean(knownCheckoutProof_(choice.phone,choice.proof));
 }
+function renderCheckoutClient_({phone,name,nameVerified=false,count,local=false}){
+  document.getElementById("clientFoundTitle").textContent="Найден заказ";
+  document.getElementById("clientFoundInfo").innerHTML=
+    '<div class="client-info-card">'+
+    '<div class="client-row"><span class="client-icon person-icon" aria-hidden="true"></span>'+
+    '<span>'+(name?((nameVerified?'Имя: ':'Имя из формы: ')+escapeHtml(name)):'Имя: —')+'</span></div>'+
+    '<div class="client-row"><span class="client-icon phone-icon" aria-hidden="true"></span>'+
+    '<span>'+escapeHtml(formatPhone(phone))+'</span></div>'+
+    '<div class="client-row"><span class="client-icon order-icon" aria-hidden="true"></span>'+
+    '<span>'+(local?'Сохранено заказов: ':'Найдено заказов: ')+count+'</span></div></div>';
+}
 function showKnownCheckoutChoice_(phone){
   const api=window.FlowerOrders,proof=knownCheckoutProof_(phone),generation=api.checkoutGeneration();
   if(!proof)return false; // Choice is not authorization; submit still checks current availability.
+  const cards=knownCheckoutCards_(phone);
+  const saved=cards.find(card=>card.orderId===proof.orderId);
+  if(saved?.name&&!nameInput.value.trim())nameInput.value=saved.name;
   knownCheckoutChoice={phone,generation,proof,name:nameInput.value.trim(),pickup:getReceivingText()};
   foundClient=null;clientOrders=[];
-  // No cached order details are presented as fresh server facts.
-  document.getElementById("clientFoundTitle").textContent="Как оформить корзину?";
-  document.getElementById("clientFoundInfo").innerHTML=
-    '<div class="client-info-card"><div class="client-row"><span class="client-icon phone-icon"></span>'+
-    '<span>'+escapeHtml(formatPhone(phone))+'</span></div></div>';
+  renderCheckoutClient_({phone,name:saved?.name||knownCheckoutChoice.name,nameVerified:Boolean(saved),
+    count:new Set(cards.map(card=>card.orderId)).size,local:true});
   const addon=document.getElementById("addonOrderBtn");
   addon.hidden=false;addon.style.display="";
   document.getElementById("clientModal").style.display="flex";
@@ -5373,7 +5387,7 @@ async function runCheckoutChoice_({forAddon=false}={}) {
     showToast("Сохранённую отправку не удалось прочитать. Не создавайте заказ заново — проверьте его у продавца.");
     return;
   }
-  if (!validateCheckoutForm()) return;
+  if (!validateCheckoutForm({lookupOnly:true})) return;
   if (!cart.length) { showToast("Добавьте цветы в корзину."); return; }
   knownCheckoutChoice=null;
   foundClient = null;
@@ -5384,7 +5398,6 @@ async function runCheckoutChoice_({forAddon=false}={}) {
   orderLabel = "";
 
   const phone = document.getElementById("clientPhone").value.trim().replace(/\D/g, "");
-  document.getElementById("clientFoundTitle").textContent="Найден предыдущий заказ";
   if(!forAddon&&showKnownCheckoutChoice_(phone))return;
 
   orderSending = true;
@@ -5439,7 +5452,8 @@ async function runCheckoutChoice_({forAddon=false}={}) {
       const error = new Error('Сначала обновите сервер заказов.');
       error.code = 'CLIENT_LOOKUP_VERSION_MISMATCH'; throw error;
     }
-    if (data.found === true || data.addonCandidates.length) {
+    const hasCustomerCount=Number.isSafeInteger(data.customerOrderCount)&&data.customerOrderCount>=0;
+    if (data.found === true || data.addonCandidates.length || (hasCustomerCount&&data.customerOrderCount>0)) {
       if (!Array.isArray(data.orders) || (data.found === true && (!data.orders.length ||
           !Number.isSafeInteger(data.orderCount) || normalizeComparablePhone(data.phone)!==normalizeComparablePhone(phone))))
         throw new Error("Не получены сохранённые заказы.");
@@ -5471,48 +5485,8 @@ async function runCheckoutChoice_({forAddon=false}={}) {
           ...(old?{order:old,label:old.orderLabel,totalQty:old.totalItems}:{phoneAddon:true})});
       }
       updateAddonOrderAvailability_();
-      const city = window.FlowerOrders.receivingCity(foundClient.pickup);
-
-      document.getElementById("clientFoundInfo").innerHTML = `
-
-  <div class="client-info-card">
-
-  ${foundClient.name ? `<div class="client-row">
-  <span class="client-icon person-icon"></span>
-  <span>${escapeHtml(foundClient.name)}</span>
-</div>` : ""}
-
-<div class="client-row">
-  <span class="client-icon phone-icon"></span>
-  <span>${escapeHtml(formatPhone(foundClient.phone))}</span>
-</div>
-
-${city ? `<div class="client-row">
-  <span class="client-icon map-icon"></span>
-  <span>${escapeHtml(city)}</span>
-</div>` : ""}
-
-  <div class="client-orders">
-
-  <span
-    class="client-icon order-icon"
-  ></span>
-
-   Найдено заказов:
-  ${clientOrders.length}
-
-</div>
-
-</div>
-
-  <div class="client-next-order">
-    ${!foundClient.name ? `<div class="client-next-order-title">Для нового заказа укажите имя из первого заказа или восстановите доступ.</div>` : ""}
-    <div class="client-next-order-title">
-      ${getAddonEligibleOrders_().length ? "Как оформить корзину?" : "Оформить отдельный заказ"}
-    </div>
-  </div>
-
-`;
+      renderCheckoutClient_({phone,name:verifiedCustomerName||nameInput.value.trim(),
+        nameVerified:Boolean(verifiedCustomerName),count:hasCustomerCount?data.customerOrderCount:clientOrders.length});
       document.getElementById("clientModal").style.display = "flex";
       lockBody();
       btn.classList.remove("loading-btn");
@@ -5572,6 +5546,10 @@ ${city ? `<div class="client-row">
   if(forAddon){
     resetCheckoutSubmitButton();
     showToast("Нет заказов для дозаказа. Можно оформить отдельный заказ.");
+    return;
+  }
+  if(!validateCheckoutForm()){
+    resetCheckoutSubmitButton();
     return;
   }
   await submitOrder();
@@ -6114,7 +6092,7 @@ function setReceivingMethod(method) {
   syncReceivingFields();
 }
 
-function validateCheckoutForm() {
+function validateCheckoutForm({lookupOnly=false}={}) {
   [nameInput, phoneInput, receivingCity].forEach(clearCheckoutFieldError);
 
   const errors = [];
@@ -6122,7 +6100,7 @@ function validateCheckoutForm() {
   const nameRegex = /^[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\s.'’\-]*$/;
   const phoneDigits = phoneInput.value.replace(/\D/g, "");
 
-  if (name.length < 2 || name.length > 120 || !nameRegex.test(name)) {
+  if (!lookupOnly && (name.length < 2 || name.length > 120 || !nameRegex.test(name))) {
     errors.push([nameInput, "Укажите имя буквами"]);
   }
 
@@ -6130,7 +6108,7 @@ function validateCheckoutForm() {
     errors.push([phoneInput, "Введите номер полностью"]);
   }
 
-  if (getReceivingMethod() === "shipping") {
+  if (!lookupOnly && getReceivingMethod() === "shipping") {
     const city = getReceivingCity();
     if (!city) errors.push([receivingCity, "Укажите город"]);
     else if (city.length > 120) errors.push([receivingCity, "Название города слишком длинное"]);
@@ -7832,11 +7810,14 @@ function updateAddonOrderAvailability_() {
 
 newOrderBtn.onclick = () => window.FlowerUI.afterPanelPress(newOrderBtn, () => {
   if(orderSending||!isDialogVisible(document.getElementById("clientModal")))return;
+  document.getElementById("clientModal").style.display = "none";
+  if(!validateCheckoutForm()){
+    knownCheckoutChoice=null;
+    return;
+  }
   selectedOrderId = null;
   selectedOrderColumn = null;
   orderMode = "normal";
-
-  document.getElementById("clientModal").style.display = "none";
 
   document.getElementById("orderLabelModal").style.display = "flex";
   lockBody();

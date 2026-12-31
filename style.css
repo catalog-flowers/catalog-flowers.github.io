@@ -1775,32 +1775,6 @@ canvas {
   color: #333;
 }
 
-.client-orders {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 8px;
-  height: 56px;
-  margin-bottom: 18px;
-  border-radius: 18px;
-  background: linear-gradient(180deg, #faf7f2, #f4eee6);
-  font-size: 18px;
-  font-weight: 700;
-  color: #444;
-}
-
-.client-next-order {
-  padding: 4px 0 0;
-  text-align: center;
-}
-
-.client-next-order-title {
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--flower-text);
-  letter-spacing: 0;
-}
-
 .client-found-buttons {
   display: flex;
   flex-direction: column;
@@ -1853,25 +1827,6 @@ canvas {
     line-height: 1.15;
     white-space: normal;
   }
-}
-
-.client-divider {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 18px 0 26px;
-}
-
-.client-divider-line {
-  flex: 1;
-  height: 2px;
-  background: #ece3d6;
-  border-radius: 999px;
-}
-
-.client-divider-flower {
-  font-size: 18px;
-  line-height: 1;
 }
 
 .client-row {
@@ -2047,15 +2002,6 @@ canvas {
   font-weight: 800;
   line-height: 1.25;
   letter-spacing: 0.5px;
-}
-
-.btn-subtitle {
-  font-size: 14px;
-  font-weight: 600;
-  opacity: 0.92;
-  letter-spacing: 0.3px;
-  white-space: normal;
-  line-height: 1.25;
 }
 
 .order-select-card {
@@ -8623,31 +8569,16 @@ body:has(#loadingScreen.is-finishing) .logo-flower {
 
 #clientModal .client-row {
   color: #353a31;
+  margin: 0;
+  gap: 8px;
+  font-size: 16px;
   line-height: 1.3;
   overflow-wrap: anywhere;
 }
 
-#clientModal .client-next-order-title {
-  color: #43533c;
-  font-weight: 800;
-}
-
-/* Order Choice — Golden Enamel */
-
-#clientModal .client-orders {
-  box-sizing: border-box;
-  height: auto;
-  min-height: 56px;
-  padding: 10px 8px;
-  margin-bottom: 16px;
-  border-radius: 14px;
-  border: 1px solid #d1bc88;
-  background:
-    linear-gradient(165deg, #ffffff70, transparent 45%),
-    linear-gradient(155deg, #fffdf4 0%, #f6edcf 50%, #e9d6a5 100%);
-  color: #725419;
-  font-size: 16px;
-  letter-spacing: 0.1px;
+#clientModal .client-icon {
+  width: 22px;
+  height: 22px;
 }
 
 /* Order Choice — Polished Jade */
@@ -8692,34 +8623,29 @@ body:has(#loadingScreen.is-finishing) .logo-flower {
     0 6px 10px #53694b20;
 }
 
-#addonOrderBtn .btn-subtitle {
-  color: #53694b;
-}
-
 /* Order Choice — Final Geometry */
 
 #clientModal .client-found-buttons {
-  gap: 14px;
+  gap: 10px;
 }
 
 #clientModal .client-found-buttons button {
   box-sizing: border-box;
-  min-height: 78px;
-  border-radius: 21px;
+  min-height: 52px;
+  padding: 8px 12px;
+  border-radius: 16px;
+}
+
+#clientModal .btn-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
 }
 
 #clientModal .btn-title {
+  font-size: 18px;
   font-weight: 900;
   letter-spacing: 0.3px;
-}
-
-#clientModal .btn-subtitle {
-  letter-spacing: 0;
-  line-height: 1.3;
-}
-
-#clientModal .client-divider-line {
-  background: linear-gradient(90deg, #d1b16b20, #d1b16b90, #d1b16b20);
 }
 
 /* Order Choice — Ivory Porcelain */
@@ -8736,12 +8662,6 @@ body:has(#loadingScreen.is-finishing) .logo-flower {
   margin-left: 0;
 }
 
-/* Order Choice — Final Spacing */
-
-#clientModal .client-divider {
-  margin: 14px 0 18px;
-}
-
 /* Order Choice — Information Layout */
 
 #clientFoundInfo {
@@ -8749,11 +8669,13 @@ body:has(#loadingScreen.is-finishing) .logo-flower {
   background: none;
   border: none;
   box-shadow: none;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 
 #clientModal .client-info-card {
-  padding: 14px 12px;
+  display: grid;
+  gap: 8px;
+  padding: 12px;
   box-sizing: border-box;
   border-radius: 17px;
   border: 1px solid #d2dcc6;
@@ -8762,27 +8684,6 @@ body:has(#loadingScreen.is-finishing) .logo-flower {
     inset 0 0 0 1px #ffffffed,
     inset 0 2px 3px #53694b0d,
     0 2px 4px #53694b10;
-}
-
-#clientModal .client-next-order {
-  padding: 0;
-  margin-top: 20px;
-}
-
-#clientModal .client-orders {
-  margin-bottom: 0;
-}
-
-/* Order Choice — Polished Golden Enamel */
-
-#clientModal .client-orders {
-  box-shadow:
-    inset 0 0 0 1px #fffdf5,
-    inset 0 0 0 2px #fff8df90,
-    inset 0 3px 3px #ffffffc9,
-    inset 0 -4px 6px #9f712438,
-    0 2px 4px #72541920,
-    0 4px 6px #72541910;
 }
 
 /* Основное фарфоровое окно */

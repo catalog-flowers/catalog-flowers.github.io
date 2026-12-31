@@ -5323,7 +5323,7 @@ async function runCheckoutChoice_() {
     showToast("Сохранённую отправку не удалось прочитать. Не создавайте заказ заново — проверьте его у продавца.");
     return;
   }
-  if (!validateCheckoutForm({lookupOnly:true})) return;
+  if (!validateCheckoutForm()) return;
   if (!cart.length) { showToast("Добавьте цветы в корзину."); return; }
   foundClient = null;
   clientOrders=[];
@@ -5345,8 +5345,6 @@ async function runCheckoutChoice_() {
   btn.setAttribute("aria-busy", "true");
 
   btn.innerHTML = '<div class="loading-spinner"></div>';
-
-  const nameInput = document.getElementById("clientName");
 
   const phoneInput = document.getElementById("clientPhone");
   const ticket={};activePhoneLookup=ticket;
@@ -5405,7 +5403,6 @@ async function runCheckoutChoice_() {
         ? data.customerProfile.name.trim() : verifiedCustomerName;
       const pickup = window.FlowerOrders.receivingCity(data.customerProfile?.city ?? data.pickup);
       foundClient = {...data,name:customerName,phone,pickup};
-      if (customerName) nameInput.value = customerName;
       clientOrders = data.orders.map(entry => ({
         ...entry, totalQty:entry.order.itemCount, issued:entry.order.issued,
       }));
@@ -6015,7 +6012,7 @@ function setReceivingMethod(method) {
   syncReceivingFields();
 }
 
-function validateCheckoutForm({lookupOnly=false}={}) {
+function validateCheckoutForm() {
   [nameInput, phoneInput, receivingCity].forEach(clearCheckoutFieldError);
 
   const errors = [];
@@ -6023,7 +6020,7 @@ function validateCheckoutForm({lookupOnly=false}={}) {
   const nameRegex = /^[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\s.'’\-]*$/;
   const phoneDigits = phoneInput.value.replace(/\D/g, "");
 
-  if (!lookupOnly && (name.length < 2 || name.length > 120 || !nameRegex.test(name))) {
+  if (name.length < 2 || name.length > 120 || !nameRegex.test(name)) {
     errors.push([nameInput, "Укажите имя буквами"]);
   }
 
@@ -6031,7 +6028,7 @@ function validateCheckoutForm({lookupOnly=false}={}) {
     errors.push([phoneInput, "Введите номер полностью"]);
   }
 
-  if (!lookupOnly && getReceivingMethod() === "shipping") {
+  if (getReceivingMethod() === "shipping") {
     const city = getReceivingCity();
     if (!city) errors.push([receivingCity, "Укажите город"]);
     else if (city.length > 120) errors.push([receivingCity, "Название города слишком длинное"]);
@@ -7736,8 +7733,7 @@ function updateAddonOrderAvailability_() {
 newOrderBtn.onclick = () => window.FlowerUI.afterPanelPress(newOrderBtn, () => {
   if(orderSending||!isDialogVisible(document.getElementById("clientModal")))return;
   document.getElementById("clientModal").style.display = "none";
-  const phone=phoneInput.value.trim().replace(/\D/g,'');
-  if(!validateCheckoutForm({lookupOnly:foundClient?.phone===phone}))return;
+  if(!validateCheckoutForm())return;
   selectedOrderId = null;
   selectedOrderColumn = null;
   orderMode = "normal";

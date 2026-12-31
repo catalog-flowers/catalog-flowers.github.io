@@ -6966,7 +6966,8 @@ function openSavedOrders(options={}) {
   if (options.skipRefresh!==true) requestAnimationFrame(()=>setTimeout(()=>{
     if(ONLINE_ORDERS&&savedOrders.some(order=>order.syncState==='unavailable'))
       void window.FlowerOrders.getConfig().catch(()=>{});
-    if(!window.flowerChatSummariesFresh_?.())void window.refreshChatSummaries_?.();
+    // A healthy subscription does not prove that no deletion was missed.
+    if(options.verifyOrders||!window.flowerChatSummariesFresh_?.())void window.refreshChatSummaries_?.();
   },0));
 }
 
@@ -7168,7 +7169,7 @@ function closeSavedOrderCard() {
 
 document.getElementById("savedOrdersBanner").addEventListener("click", event => {
   const origin=event.currentTarget;
-  window.FlowerUI.afterPanelPress(origin,()=>openSavedOrders({origin}));
+  window.FlowerUI.afterPanelPress(origin,()=>openSavedOrders({origin,verifyOrders:true}));
 });
 
 const savedOrdersModalElement = document.getElementById("savedOrdersModal");

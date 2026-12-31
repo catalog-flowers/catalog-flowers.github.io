@@ -1409,8 +1409,7 @@ function flowerPhotoFallback(img, original, placeholder) {
           if(document.hidden||navigator.onLine===false)throw error;
         }
       }
-      // Preserve approved 3-second typing animation only for a newly committed, actual starter group.
-      // An existing chat or a retry must not replay the animation.
+      // Reconcile the preview only with the starter group committed for this activation.
       const created=g.activationRequested===true&&typeof g.activationEventId==='string'&&g.activationEventId.startsWith('start_')&&
         result.messages.some(row=>row.eventId===g.activationEventId&&row.messageId===g.activationEventId+'_0'&&row.sender==='client');
       if(p.operationId&&!paymentSatisfied(result)){
@@ -8367,8 +8366,6 @@ document.addEventListener("click", (e) => {
   const composer = $('orderChatComposer'), input = $('orderChatInput'), fileInput = $('orderChatFile');
   const send = $('sendOrderChatMessage'), attachButton = $('orderChatAttachButton');
   const allowedFiles = new Set(['image/jpeg','image/png','image/webp','application/pdf']);
-  const STARTER_REPLY_MS=3000;
-  const STARTER_CARD_GAP_MS=440;
   const PAYMENT_DETAILS_QUESTION='Здравствуйте! Можно узнать реквизиты для оплаты?';
   const CHAT_FALLBACK_INTERVAL = 15000;
   const cachedChats = new Map(), chatOutbox = new Map();
@@ -10398,26 +10395,13 @@ document.addEventListener("click", (e) => {
     }
     return tile;
   }
-  // A local pacing window for newly confirmed checkout/activation only. It does
-  // not delay, synthesize or persist any server message.
+  // Keep the optimistic preview visible while the confirmed history is pending.
   function beginStarterIntro(current,mode,previewRows,expectedEventId='') {
-    const intro={mode,previewRows,priorHasHistory:current.hasHistory,phase:'typing',
-      startedAt:performance.now(),eventId:'',expectedEventId,orderCardId:'',paymentId:'',promotions:new Map(),
-      immediate:window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches===true};
+    const intro={mode,previewRows,priorHasHistory:current.hasHistory,eventId:'',expectedEventId,promotions:new Map()};
     current.starterIntro=intro;current.initialWaiting=true;current.previewRows=previewRows;
     if(mode==='addon')renderHistory(current,current.initialHistory||[]);
     else renderHistory(current,previewRows,true);
     $('orderChatLoading').hidden=true;
-    intro.timer=setTimeout(()=>{
-      if(session!==current||current.starterIntro!==intro)return;
-      intro.timer=null;
-      if(intro.eventId)revealStarterReply(current,intro);
-      else {
-        intro.phase='waiting';
-        // Keep the same dots while the real response is pending.
-        current.renderedChat?.dots?.setAttribute('aria-label',mode==='addon'?'Ожидаем подтверждение дозаказа':'Ожидаем ответ');
-      }
-    },STARTER_REPLY_MS);
   }
   function showInitialPreview(current,order) {
     if(current.initialWaiting||current.hasHistory||order.chatActive)return;
@@ -10469,35 +10453,12 @@ document.addEventListener("click", (e) => {
   function clearStarterIntro(current,restore=false) {
     const intro=current?.starterIntro;
     if(!intro)return;
-    clearTimeout(intro.timer);
     current.starterIntro=null;current.previewRows=null;current.initialWaiting=false;
     if(restore&&session===current){
       const rows=current.initialHistory||[];
       renderHistory(current,rows);
       current.hasHistory=Boolean(rows.length||intro.priorHasHistory||current.historyVerified);
     }
-  }
-  function paintStarterReply(current) {
-    renderHistory(current,current.initialHistory||[]);
-    configureComposer(current);
-    if(!current.initialWaiting){
-      scheduleRealtimeFlush();
-      queueChatDrain(current,0);
-      void markChatRead(current);
-      void maybeShowChatPush(current);
-    }
-  }
-  function revealStarterReply(current,intro,paint=true) {
-    clearTimeout(intro.timer);intro.timer=null;
-    const gap=intro.paymentId&&!intro.immediate&&!document.hidden;
-    intro.phase=gap?'card':'done';
-    current.initialWaiting=Boolean(gap);
-    if(gap)intro.timer=setTimeout(()=>{
-      if(session!==current||current.starterIntro!==intro)return;
-      intro.phase='done';current.initialWaiting=false;
-      paintStarterReply(current);
-    },STARTER_CARD_GAP_MS);
-    if(paint)paintStarterReply(current);
   }
   function acceptStarterReply(current,result,mode) {
     const intro=current.starterIntro;
@@ -10515,12 +10476,9 @@ document.addEventListener("click", (e) => {
       clearStarterIntro(current);return;
     }
     intro.eventId=eventId;
-    intro.paymentId=group.find(row=>row.messageId===eventId+'_'+(thanksIndex+1)&&row.sender==='seller'&&row.type==='payment_card')?.messageId||'';
     intro.promotions.set(buyer.messageId,intro.previewRows[0].messageId);
     if(order)intro.promotions.set(order.messageId,intro.previewRows[1].messageId);
-    // A slow response paints as soon as the real messages arrive, not 3s later.
-    if(intro.immediate||document.hidden||performance.now()-intro.startedAt>=STARTER_REPLY_MS)
-      revealStarterReply(current,intro,false);
+    current.initialWaiting=false;
   }
   function acceptAddonReply(current,result) {
     const intro=current.starterIntro;
@@ -10550,11 +10508,10 @@ document.addEventListener("click", (e) => {
          (i<orderIndex&&(row.sender!=='client'||row.type!=='text'||!row.text)))){
       clearStarterIntro(current);return;
     }
-    intro.eventId=eventId;intro.orderCardId=order.messageId;intro.thanksId=thanks?.messageId||'';intro.paymentId=payment?.messageId||'';
+    intro.eventId=eventId;
     for(let i=0;i<orderIndex&&i<intro.previewRows.length;i++)
       intro.promotions.set(group[i].messageId,intro.previewRows[i].messageId);
-    if(intro.immediate||document.hidden||performance.now()-intro.startedAt>=STARTER_REPLY_MS)
-      revealStarterReply(current,intro,false);
+    current.initialWaiting=false;
   }
   function bookingChatNotice(message) {
     if(message.sender!=='system'||message.type!=='system'||typeof message.text!=='string')return null;
@@ -10595,18 +10552,12 @@ document.addEventListener("click", (e) => {
     const intro=current.starterIntro;
     if(!preview) {
       current.initialHistory=rows;
-      if(intro){
-        if(!intro.eventId)rows=intro.mode==='addon'
-          ?[...rows.filter(row=>!intro.expectedEventId||row.eventId!==intro.expectedEventId),...intro.previewRows]
-          :[...intro.previewRows,...rows];
-        else if(intro.phase==='typing')rows=intro.mode==='addon'
-          ?rows.filter(row=>row.messageId!==intro.orderCardId&&row.messageId!==intro.thanksId&&row.messageId!==intro.paymentId)
-          :rows.filter(row=>row.eventId!==intro.eventId||row.sender!=='seller');
-        else if(intro.phase==='card')rows=rows.filter(row=>row.messageId!==intro.paymentId);
-      }
+      if(intro&&!intro.eventId)rows=intro.mode==='addon'
+        ?[...rows.filter(row=>!intro.expectedEventId||row.eventId!==intro.expectedEventId),...intro.previewRows]
+        :[...intro.previewRows,...rows];
     }
     const waiting=preview||current.initialWaiting===true;
-    const dotsKind=intro&&(intro.phase==='typing'||intro.phase==='waiting')?'starter':'';
+    const dotsKind=intro&&!intro.eventId?'starter':'';
     if(!waiting&&session===current&&current.active&&!current.warning&&!document.hidden){
       if(api.nativeAuthority())current.displayedNativeMessageId=rows.filter(row=>!row.provisional&&Number.isSafeInteger(row.seq)&&row.orderBirth===getOrder(current.access.orderId)?.createdAt).at(-1)?.messageId||'';
       rememberDisplayedMessages(current,rows);
@@ -10636,7 +10587,7 @@ document.addEventListener("click", (e) => {
     const previous=current.renderedChat;
     const prior=previous&&messagesEl.children.length===previous.childCount?previous:null;
     if(prior&&prior.dotsKind===dotsKind&&keys.length===prior.entries.length&&keys.every((key,index)=>key===prior.entries[index].key)){
-      if(intro?.phase==='done')clearStarterIntro(current);
+      if(intro?.eventId)clearStarterIntro(current);
       return;
     }
     const stick=!current.hasHistory || messagesEl.scrollHeight-messagesEl.scrollTop-messagesEl.clientHeight<120;
@@ -10681,16 +10632,14 @@ document.addEventListener("click", (e) => {
       dots=prior?.dotsKind===dotsKind?prior.dots:element('div','chat-initial-dots order-chat-loading');
       if(!dots.firstElementChild){
         dots.setAttribute('role','status');
-        dots.setAttribute('aria-label',intro.mode==='addon'
-          ?(intro.phase==='typing'?'Готовим карточки дозаказа':'Ожидаем подтверждение дозаказа')
-          :(intro.phase==='typing'?'Продавец печатает…':'Ожидаем ответ'));
+        dots.setAttribute('aria-label',intro.mode==='addon'?'Ожидаем подтверждение дозаказа':'Ожидаем ответ');
         for(let i=0;i<3;i++){
           const dot=element('span','','●');dot.setAttribute('aria-hidden','true');dots.append(dot);
         }
       }
       children.push(dots);
     }
-    // Existing messages and date dividers stay mounted across both reveal steps.
+    // Keep existing message and date nodes mounted when replacing the preview.
     // Inserting an earlier starter row also preserves later SSE/draft bubbles.
     const expected=new Set(children);
     for(const node of [...messagesEl.children])if(!expected.has(node))node.remove();
@@ -10702,7 +10651,7 @@ document.addEventListener("click", (e) => {
     current.hasHistory=true;current.renderedChat={entries,dotsKind,dots,childCount:children.length};
     if(stick)scrollChatToEnd(current);
     else messagesEl.scrollTop=position;
-    if(intro?.phase==='done')clearStarterIntro(current);
+    if(intro?.eventId)clearStarterIntro(current);
   }
   async function markChatRead(current) {
     if(session!==current||!current.active||current.initialWaiting||!current.unread||document.hidden||current.markingRead)return;
@@ -11187,11 +11136,6 @@ document.addEventListener("click", (e) => {
     if (!document.hidden) pushKeyCheckedAt = null;
     syncRealtimeWatches();
     if (document.hidden) {
-      const intro=session?.starterIntro;
-      if(intro){
-        intro.immediate=true;
-        if(intro.eventId)revealStarterReply(session,intro);
-      }
       stopChatPolling();clearTimeout(realtimeTimer);realtimeTimer=null;
       // iOS may suspend SSE in the background without delivering onState(false).
       for(const watch of realtimeWatches.values()){watch.synced=false;watch.summaryKnown=false;watch.pendingTextsPulled=false;}

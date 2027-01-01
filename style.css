@@ -12367,11 +12367,13 @@ html.qwen-exact.botanical-messenger-open .qwen-atmo,html.qwen-exact.botanical-me
 /* Shared popup and tile hues. Unavailable overrides selected if both are set. */
 .catalog .product::before,
 #popup .popup-box::before {
-  background:linear-gradient(155deg,#d2ddc0 0%,#b5c3a3 32%,#a4b494 72%,#b7c5a5 100%);
+  --crystal-frame:linear-gradient(155deg,#d2ddc0 0%,#b5c3a3 32%,#a4b494 72%,#b7c5a5 100%);
+  background:var(--crystal-frame);
 }
 .catalog .product.in-cart::before,
 #popup.flower-popup-in-cart .popup-box::before {
-  background:linear-gradient(155deg,#f3e5b9 0%,#e0ca8d 32%,#d1b16b 72%,#e1cb94 100%);
+  --crystal-frame:linear-gradient(155deg,#f3e5b9 0%,#e0ca8d 32%,#d1b16b 72%,#e1cb94 100%);
+  background:var(--crystal-frame);
 }
 /* Crystal Depth: only lighting and shadows; all geometry stays as in Step 4. */
 .catalog .product, .catalog .product:hover,
@@ -12459,12 +12461,49 @@ html.qwen-exact.botanical-messenger-open .qwen-atmo,html.qwen-exact.botanical-me
 .catalog .product[data-available="false"]::before,
 #popup[data-available="false"] .popup-box::before,
 #popup.flower-popup-in-cart[data-available="false"] .popup-box::before {
-  background:linear-gradient(155deg,#ebc5be 0%,#d7a29a 32%,#c98277 72%,#daa49b 100%);
+  --crystal-frame:linear-gradient(155deg,#ebc5be 0%,#d7a29a 32%,#c98277 72%,#daa49b 100%);
+  background:var(--crystal-frame);
   box-shadow:inset 0 1px 1px #fff3efed,
     inset 1px 0 1px #fff3ef9e,
     inset 0 -2px 2px #8f352a55,
     inset -1px 0 1px #8f352a28;
   clip-path:none;
+}
+
+/* Touch tiles keep the same frame and palette with one blurred outer shadow.
+   The rim highlights are painted with the frame instead of four inset blurs. */
+@media (hover: none) and (pointer: coarse) {
+  .catalog .product, .catalog .product:hover,
+  .catalog .product.in-cart, .catalog .product.in-cart:hover {
+    box-shadow: inset 0 1px 0 #fffffff0, 0 3px 6px -1px #3e503b40;
+  }
+  .catalog .product::before {
+    --crystal-light: #ffffffcf;
+    --crystal-side-light: #ffffff80;
+    --crystal-shade: #53694b48;
+    --crystal-side-shade: #53694b28;
+  }
+  .catalog .product.in-cart::before {
+    --crystal-light: #fff9e4cf;
+    --crystal-side-light: #fff9e480;
+    --crystal-shade: #98743a48;
+    --crystal-side-shade: #98743a28;
+  }
+  .catalog .product[data-available="false"]::before {
+    --crystal-light: #fff3efcf;
+    --crystal-side-light: #fff3ef80;
+    --crystal-shade: #8f352a48;
+    --crystal-side-shade: #8f352a28;
+  }
+  .catalog .product::before,
+  .catalog .product.in-cart::before,
+  .catalog .product[data-available="false"]::before {
+    background-image:
+      linear-gradient(180deg,var(--crystal-light),transparent 2.5px,transparent calc(100% - 3.5px),var(--crystal-shade)),
+      linear-gradient(90deg,var(--crystal-side-light),transparent 2.5px,transparent calc(100% - 2.5px),var(--crystal-side-shade)),
+      var(--crystal-frame);
+    box-shadow: none;
+  }
 }
 
 /* Production guards — no change to the approved colours, geometry or visible motion. */

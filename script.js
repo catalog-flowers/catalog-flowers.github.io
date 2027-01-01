@@ -1982,6 +1982,7 @@ let catalogAvailabilityRefreshTimer = null;
 let catalogFullRefreshInterval = CATALOG_VISIBLE_REFRESH_INTERVAL;
 let catalogFullRefreshTimer = null;
 let catalogRefreshDeferredForChat = false;
+const detachedChatActivationFlights = new Set();
 let catalogAfterOrderRefresh = null; // latest exact confirmed receipt, one full refresh per page/receipt
 let catalogLastLoadSource = "none";
 
@@ -3272,7 +3273,7 @@ function catalogAfterOrderOutstanding_() {
 }
 
 function deferCatalogRefreshWhileChatOpen() {
-  if(!catalogReceiptOrChatVisible_())return false;
+  if(!catalogReceiptOrChatVisible_()&&!detachedChatActivationFlights.size)return false;
   const recentReceiptRefresh=catalogAfterOrderRefresh?.state==='done'&&
     Date.now()-catalogLastSuccessfulRefreshAt<CATALOG_CACHE_TTL;
   if(!catalogAfterOrderOutstanding_()&&!recentReceiptRefresh)catalogRefreshDeferredForChat=true;
@@ -9048,7 +9049,7 @@ document.addEventListener("click", (e) => {
     if(!c||c.reliableKey!==k)return;
     if(temporary&&j.attempts<intentMax){showChatError('');return;}
     // The persisted operation survives. A failed view must not block ordinary history or another question.
-    c.backGateUntil=0;c.reliableKey='';c.reliableId='';clearStarterIntro(c,true);c.waitingForHistory=false;c.detailsPending=false;
+    c.reliableKey='';c.reliableId='';clearStarterIntro(c,true);c.waitingForHistory=false;c.detailsPending=false;
     configureComposer(c);$('orderChatLoading').hidden=true;scheduleChatPolling(c);
     showChatError(message,temporary?()=>requestReliableActivation(c,j.kind==='details'?'chat_payment_details':'chat_activate',true):null);
   }
@@ -9083,7 +9084,7 @@ document.addEventListener("click", (e) => {
       // A new document retries the exact same server purpose/receipt, never a new order_submit.
       // The short stored lease handles two tabs; final uniqueness is enforced by the server journal.
       j={...j,startedAt:Number.isFinite(j.startedAt)?j.startedAt:Date.now(),attempts:Math.min(intentMax,j.attempts+1),after:Date.now()+1800};persistIntent(k,j);
-      const access={orderId:j.orderId,chatToken:j.proof};let result;
+      const access={orderId:j.orderId,chatToken:j.proof};let result,intentMissing=false;
       try{
         if(j.kind==='max'){
           result=assertSuccess(await api.post('order_contact_channel',{...access,orderBirth:j.birth,checkoutGeneration:j.scope,contactChannel:'max'}));
@@ -9096,12 +9097,10 @@ document.addEventListener("click", (e) => {
         }
         if(!validIntent(k,j)||!intentOwner(j)||api.clientChatClosed())return;
         const pending=readIntent(k);
-        if(pending?.id!==j.id){
-          // Our exact HTTP receipt still belongs to this view, but a peer already cleared the durable intent.
-          const c=session;
-          if(!pending&&j.kind!=='max'&&c?.reliableKey===k&&c.reliableId===j.id){c.reliableKey='';await acceptHistory(c,result,j.addon?'addon':j.kind);if(session===c)scheduleChatPolling(c);}
-          return;
-        }
+        // A missing local intent cannot invalidate the exact server receipt.
+        // A different pending operation still owns its own key and view.
+        if(pending?pending.id!==j.id:j.kind==='max')return;
+        intentMissing=!pending;
         if(j.kind==='max'){
           replaceOnlineSavedOrders(savedOrders.map(o=>o===intentOwner(j)?{...o,contactChannel:'max',contactChannelSynced:true}:o));
         }else{
@@ -9109,7 +9108,7 @@ document.addEventListener("click", (e) => {
           saveConfirmedHistory(access,{...result,_serverRows:result.messages}); // Do not mark unread rows read in a detached window.
           retireMatchingReceipt(j); // No UI ownership required; exact match only.
         }
-        localStorage.removeItem(k);
+        if(pending)localStorage.removeItem(k);
       }catch(e){
         const latest=readIntent(k);if(latest?.id!==j.id){reconcileOtherView(k);return;}
         const transient=e?.httpStatus!=null?[408,425,429,500,502,503,504].includes(e.httpStatus):api.isTemporaryReadFailure(e);
@@ -9119,13 +9118,18 @@ document.addEventListener("click", (e) => {
         intentError(k,failure,errorText(e),transient);return;
       }
       // Presentation/read acknowledgement is strictly after commit, and only for the current view.
-      const c=session;if(j.kind!=='max'&&c?.access.orderId===j.orderId&&c.access.chatToken===j.proof&&
-        (c.reliableKey===k||(!c.reliableKey&&j.kind==='explicit'&&c.receiptPending&&c.receiptRequestId===j.receiptId))){
+      const c=session;
+      const sameView=j.kind!=='max'&&c?.access.orderId===j.orderId&&c.access.chatToken===j.proof&&c.birth===j.birth&&c.scope===j.scope;
+      const sameIntent=c?.reliableKey===k&&c.reliableId===j.id;
+      const exactReceipt=!c?.reliableKey&&j.kind==='explicit'&&c?.receiptPending&&c.receiptRequestId===j.receiptId;
+      const detachedDetails=!c?.reliableKey&&intentMissing&&j.kind==='details'&&c?.warning;
+      if(sameView&&(sameIntent||exactReceipt||detachedDetails)){
+        if(c.warning){c.warning=false;$('orderChatMaxWarning').hidden=true;}
         c.reliableKey='';await acceptHistory(c,result,j.addon?'addon':j.kind);if(session===c)scheduleChatPolling(c);
       }else if(j.kind!=='max'&&c?.access.orderId===j.orderId&&!c.warning&&!c.reliableKey&&!document.hidden){
         void loadChat(c,'chat_history');
       }
-    }).catch(e=>{if(session?.reliableKey===k){session.backGateUntil=0;showChatError(errorText(e));}}).finally(()=>intentFlights.delete(k));
+    }).catch(e=>{if(session?.reliableKey===k)showChatError(errorText(e));}).finally(()=>intentFlights.delete(k));
     intentFlights.set(k,run);return run;
   }
   function requestReliableActivation(c,action,manual=false){
@@ -9134,10 +9138,6 @@ document.addEventListener("click", (e) => {
       if(session!==c||!o||o.chatToken!==c.access.chatToken||(!c.receiptPending&&kind==='explicit')||c.warning)return;
       const k=c.reliableKey||armIntent(o,kind,c),j=readIntent(k);if(!validIntent(k,j)||j.kind!==kind)return;
       if(!c.reliableKey){c.reliableKey=k;c.reliableId=j.id;c.historyEpoch++;}
-      if(!c.backGateUntil&&!j.terminal){
-        // Fixed UI escape deadline only; it never completes/cancels/restarts an operation.
-        const now=Date.now();c.backGateUntil=Math.min(now,Number.isFinite(j.startedAt)?j.startedAt:now)+45000;
-      }
       if(kind==='explicit'&&c.receiptPending&&c.receiptRequestId===j.receiptId&&lastOrderId===j.orderId&&!savedSheetMode){
         sheetModal.style.display='none'; // Keep the exact durable receipt until verified delivery.
       }
@@ -9145,7 +9145,7 @@ document.addEventListener("click", (e) => {
       c.greetingHour=j.hour;
       if(kind==='details'){c.detailsPending=true;showPaymentDetailsPreview(c);}else if(c.addonReceipt)showAddonPreview(c,o);else showInitialPreview(c,o);
       configureComposer(c);return flight;
-    }catch(e){c.backGateUntil=0;c.detailsPending=false;showChatError(errorText(e));configureComposer(c);}
+    }catch(e){c.detailsPending=false;showChatError(errorText(e));configureComposer(c);}
   }
   window.confirmFlowerMaxChoice_=choice=>{
     const o=getOrder(choice.orderId);
@@ -9735,6 +9735,13 @@ document.addEventListener("click", (e) => {
   function closeChat(toList=true) {
     const closing=session;
     const receiptPending=closing?.receiptPending;
+    const activation=closing?.reliableKey&&intentFlights.get(closing.reliableKey);
+    if(activation&&!detachedChatActivationFlights.has(activation)){
+      // The exact activation keeps running without a view. Keep ordinary catalogue work behind it.
+      detachedChatActivationFlights.add(activation);
+      const release=()=>detachedChatActivationFlights.delete(activation);
+      void activation.then(release,release);
+    }
     clearStarterIntro(closing);
     closeChatPushPrompt();
     stopChatPolling();
@@ -9759,8 +9766,13 @@ document.addEventListener("click", (e) => {
       messagesEl.replaceChildren();
       syncRealtimeWatches();scheduleRealtimeFlush();
       if(keepReceipt)return;
-      restoreCatalogAfterChat();
-      if(toList&&visible($('savedOrdersModal'))&&!window.flowerChatSummariesFresh_?.())void refreshSummaries();
+      const refreshAfterClose=()=>{
+        if(session)return;
+        restoreCatalogAfterChat();
+        if(toList&&visible($('savedOrdersModal'))&&!window.flowerChatSummariesFresh_?.())void refreshSummaries();
+      };
+      if(activation)void activation.then(refreshAfterClose,refreshAfterClose);
+      else refreshAfterClose();
     };
     requestAnimationFrame(()=>setTimeout(afterPaint,0));
     setTimeout(afterPaint,160); // also drain in a hidden or power-saving tab
@@ -9779,11 +9791,13 @@ document.addEventListener("click", (e) => {
     const order=getOrder(orderId),access=api.proof(order);
     if (!access || order.syncState==='unavailable') return showToast('Заказ недоступен.');
     const existingReceipt=pendingReceiptChannel(order);
-    const receiptPending=!savedSheetMode&&lastOrderId===orderId&&(Boolean(existingReceipt)||(fromReceipt&&visible(sheetModal)));
-    const resumed=receiptPending?existingReceipt:pendingChannel(order,'details');
-    if (visible(sheetModal) && !receiptPending) return;
-    let addonReceipt=null,addonPreviewReceipt=null;
-    if(receiptPending&&String($('sheetTitle').textContent||'').trim().startsWith('ДОЗАКАЗ')){
+    const sheetVisible=visible(sheetModal);
+    const onReceipt=sheetVisible&&!savedSheetMode&&lastOrderId===orderId;
+    if(sheetVisible&&!(onReceipt&&(fromReceipt||existingReceipt)))return;
+    const receiptPending=Boolean(existingReceipt)||(fromReceipt&&onReceipt);
+    const resumed=existingReceipt||(receiptPending?null:pendingChannel(order,'details'));
+    let addonReceipt=existingReceipt?.j.addon||null,addonPreviewReceipt=null;
+    if(!existingReceipt&&receiptPending&&String($('sheetTitle').textContent||'').trim().startsWith('ДОЗАКАЗ')){
       let stored=null;
       try{stored=JSON.parse(localStorage.getItem(PENDING_SHEET_KEY)||'null');}catch{}
       const memory=lastAddonReceiptForChat;
@@ -9811,8 +9825,8 @@ document.addEventListener("click", (e) => {
     const verifiedCache=!receiptPending&&order.chatActive===true&&historyCursor(cached)!==null;
     const watch=realtimeWatches.get(orderId);
     const waitForRealtime=verifiedCache&&watch?.role==='chat'&&watch.access.chatToken===access.chatToken&&!watch.ready;
-    let receiptRequestId='';
-    if(receiptPending){
+    let receiptRequestId=existingReceipt?.j.receiptId||'';
+    if(receiptPending&&!receiptRequestId){
       try{const receipt=JSON.parse(localStorage.getItem(PENDING_SHEET_KEY)||'null');
         if(receipt?.orderId===orderId)receiptRequestId=receipt.requestId||'';
       }catch{}
@@ -10062,9 +10076,7 @@ document.addEventListener("click", (e) => {
   }
   $('closeOrderChat').addEventListener('click',()=>{
     if(visible($('orderChatAttachmentViewer')))return closeAttachmentViewer();
-    const c=session;
-    if(c&&Date.now()<c.backGateUntil&&(c.reliableKey||c.peerGate||!c.historyVerified||!c.active||c.receiptPending||c.detailsPending||c.initialWaiting))return;
-    closeChat(); // Only this arrow waits; forced close and OS navigation still work.
+    closeChat();
   });
   $('closeOrderChatAttachment').addEventListener('click',closeAttachmentViewer);
   $('orderChatMaxBack').addEventListener('click',()=>closeChat());

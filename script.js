@@ -4608,16 +4608,27 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
     /* POPUP */
 
     card.addEventListener("click", (e) => {
-      if (e.target.closest(".controls") || e.target.closest(".add-btn")) {
+      if (e.target.closest(".controls button, .add-btn")) {
         return;
       }
 
       if (catalogPopupPending || isDialogVisible(popup)) return;
-      if (!addBtn.disabled && !card.classList.contains("in-cart") && e.target.closest(".product-right")) {
-        e.stopPropagation();
-        addBtn.click();
-        return;
+      if (!addBtn.disabled && e.target.closest(".product-right")) {
+        let action = null;
+        if (!card.classList.contains("in-cart")) {
+          action = addBtn;
+        } else if (e.detail > 0) {
+          const {left, right} = qtyBubble.getBoundingClientRect();
+          if (e.clientX < left) action = minusBtn;
+          if (e.clientX >= right) action = plusBtn;
+        }
+        if (action) {
+          e.stopPropagation();
+          action.click();
+          return;
+        }
       }
+      if (e.target.closest(".controls")) return;
       catalogPopupPending = true;
       press(card);
       lockBody();
@@ -8766,11 +8777,19 @@ document.addEventListener("click", (e) => {
               const previous=watch.nativeFrame;
               if(previous&&previous.active===record.active&&fields.every((n,i)=>n<=previous.fields[i]))return;
               watch.nativeFrame={active:record.active,fields};
+              if(previous?fields[0]>previous.fields[0]:Date.parse(snapshot?.revision)>Date.parse(liveOwner.revision))
+                refreshSavedCardPhone(id);
             }
             if(snapshot?.orderId===id&&snapshot.createdAt===record.birth&&record.closed===false){try{applyRealtimeSnapshot(liveOwner,entry.access,snapshot);}catch{}}
             if(session?.access.orderId===id&&session.access.chatToken===entry.access.chatToken&&!session.warning)realtimeSignal(id);else summarySignal(id);return;
           }
           if(kind==='order'){
+            const contactRevision=event.record?.revision;
+            if(event.action!=='delete'&&event.record?.deleted===false&&typeof contactRevision==='string'&&
+               contactRevision&&contactRevision!==watch.contactRevision){
+              watch.contactRevision=contactRevision;
+              refreshSavedCardPhone(id);
+            }
             const unchanged=sameRealtimeOrder(id,event);
             const order=getOrder(id);
             const previous=order&&paymentView(order);
@@ -8823,7 +8842,10 @@ document.addEventListener("click", (e) => {
         onState:ready=>{
           if(realtimeWatches.get(id)!==watch||!sameWatchOwner(watch,validRealtimeOwner(id)))return;
           watch.statePay=null;watch.ready=ready;watch.synced=false;watch.summaryKnown=false;watch.generation++;watch.pendingTextsPulled=false;watch.nativeFrame=null;
-          if(ready)realtimeSignal(id);
+          if(ready){
+            realtimeSignal(id);
+            if(watch.generation>1)refreshSavedCardPhone(id);
+          }
           if(session?.access.orderId===id){
             if(!ready)session.pendingRealtimeWatch=null;
             if(ready)pullPendingRealtimeText(session);
@@ -9203,15 +9225,43 @@ document.addEventListener("click", (e) => {
   }
   window.flowerSavedOrderListKey_=()=>String(api.clientChatClosed())+':'+savedChatListSignature();
   let focusedSavedCard='';
+  let savedCardPhoneSync=null;
+  function refreshSavedCardPhone(id){
+    if(focusedSavedCard!==id)return;
+    const owner=getOrder(id),access=api.proof(owner);
+    if(!access||owner.syncState==='unavailable')return;
+    if(savedCardPhoneSync){
+      savedCardPhoneSync.pending=true;
+      return;
+    }
+    const sync={pending:false};
+    savedCardPhoneSync=sync;
+    void api.post('chat_verify_access',{...access,orderBirth:owner.createdAt,orderContactVersion:1}).then(result=>{
+      if(savedCardPhoneSync!==sync||sync.pending||focusedSavedCard!==id||
+         result?.success!==true||result.seasonId!==api.seasonId||result.orderId!==id||
+         result.orderBirth!==owner.createdAt||typeof result.phone!=='string'||!/^7\d{10}$/.test(result.phone))return;
+      const current=getOrder(id);
+      if(!current||current.chatToken!==access.chatToken||current.createdAt!==owner.createdAt||
+         current.syncState==='unavailable'||normalizeComparablePhone(current.phone)===normalizeComparablePhone(result.phone))return;
+      replaceOnlineSavedOrders(savedOrders.map(order=>order===current?{...order,phone:'+'+result.phone}:order));
+    }).catch(()=>{}).finally(()=>{
+      if(savedCardPhoneSync!==sync)return;
+      savedCardPhoneSync=null;
+      if(sync.pending)refreshSavedCardPhone(id);
+    });
+  }
   window.onFlowerSavedOrderCardShown_=order=>{
     detailSignature=orderSignature(order);
     if(focusedSavedCard===order.orderId)return;
     focusedSavedCard=order.orderId;
+    savedCardPhoneSync=null;
+    refreshSavedCardPhone(order.orderId);
     syncRealtimeWatches();
     if(order.syncState==='stale'||!realtimeWatches.get(order.orderId)?.summaryKnown)summarySignal(order.orderId);
   };
   window.onFlowerSavedOrderCardHidden_=returningToChat=>{
     focusedSavedCard='';
+    savedCardPhoneSync=null;
     if(!returningToChat)syncRealtimeWatches();
   };
   function updateOrder(access,result,extra={}) {

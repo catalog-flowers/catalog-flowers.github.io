@@ -8085,7 +8085,8 @@ document.addEventListener("click", (e) => {
           session={token:next.token,id:native?next.threadRecordId:next.orderRecordId,until:native?next.until:Date.now()+840000,fastText:!native&&next.fastText===true,native,birth:next.orderBirth,orderId:next.orderId,modeEpoch:next.epoch};
         }
         if(stopped||current!==epoch||connectionHidden()||connectionOffline())return;
-        const topics=session.native?['flower_chat3_threads/'+session.id]:role==='seller'?['flower_orders/*','flower_messages/*']:
+        const removalTopic='flower_chat3_order_removals/*';
+        const topics=session.native?['flower_chat3_threads/'+session.id,removalTopic]:role==='seller'?['flower_orders/*','flower_messages/*']:
           ['flower_orders/'+session.id,...(role==='chat'?['flower_messages/*']:[])];
         const stream=new window.EventSource(origin+'/api/realtime');
         source=stream;
@@ -8108,6 +8109,10 @@ document.addEventListener("click", (e) => {
           if(stopped||current!==epoch||!ready)return;
           try{
             const value=JSON.parse(raw),record=value.record;
+            if(session.native&&topic===removalTopic){
+              if(value.action==='create'&&record?.thread===session.id)onEvent('native-order-removed',value);
+              return;
+            }
             if(session.native){if(!['create','update','delete'].includes(value.action)||record?.id!==session.id||record.season_id!==season||record.order_id!==session.orderId||record.birth!==session.birth||record.epoch!==session.modeEpoch)return;onEvent('native-thread',value);return;}
             const isOrder=topic.startsWith('flower_orders/');
             if(!['create','update','delete'].includes(value.action)||!record||
@@ -8740,6 +8745,7 @@ document.addEventListener("click", (e) => {
         onEvent:(kind,event)=>{
           const liveOwner=validRealtimeOwner(id);
           if(realtimeWatches.get(id)!==watch||!sameWatchOwner(watch,liveOwner))return;
+          if(kind==='native-order-removed'){realtimeSignal(id);return;}
           if(kind==='native-thread'){
             const record=event.record,snapshot=record.facts;
             if(record.birth!==entry.birth)return;

@@ -8745,7 +8745,14 @@ document.addEventListener("click", (e) => {
         onEvent:(kind,event)=>{
           const liveOwner=validRealtimeOwner(id);
           if(realtimeWatches.get(id)!==watch||!sameWatchOwner(watch,liveOwner))return;
-          if(kind==='native-order-removed'){realtimeSignal(id);return;}
+          if(kind==='native-order-removed'){
+            if(!watch.removalSeen){
+              watch.removalSeen=true;
+              watch.removalPending=true;
+              void refreshSummaries(new Set([id]));
+            }
+            return;
+          }
           if(kind==='native-thread'){
             const record=event.record,snapshot=record.facts;
             if(record.birth!==entry.birth)return;
@@ -9341,13 +9348,16 @@ document.addEventListener("click", (e) => {
     return snapshot;
   };
   async function refreshSummaries(ids=null) {
-    if (summaryRequest || document.hidden || navigator.onLine===false || !savedOrders.length || api.clientChatClosed()) return summaryRequest;
-    const requested=backgroundOrderWindow().filter(order=>!ids||ids.has(order.orderId));
+    if (summaryRequest || navigator.onLine===false || !savedOrders.length || api.clientChatClosed()) return summaryRequest;
+    // Only a scoped deletion signal can start a read in a background window.
+    const requested=backgroundOrderWindow().filter(order=>realtimeWatches.get(order.orderId)?.removalPending||
+      (!document.hidden&&(!ids||ids.has(order.orderId))));
     if (!requested.length) return;
     for(const order of requested)if(canFlushSummary(order))consumeRealtimeSignals(order.orderId);
     summaryCovered=new Set(requested.map(summaryIdentity));
     const watchesAtStart=new Map(requested.map(order=>{
       const watch=realtimeWatches.get(order.orderId),scope=watch?.stop.stateScope?.();
+      if(watch?.removalPending)watch.removalPending=false;
       return [order.orderId,{watch,generation:watch?.generation,scope}];
     }));
     summaryRequest=(async()=>{
@@ -9390,7 +9400,11 @@ document.addEventListener("click", (e) => {
         }
       }
     })();
-    try { await summaryRequest; } finally { summaryRequest=null;summaryCovered.clear();scheduleRealtimeFlush(); }
+    try { await summaryRequest; } finally {
+      summaryRequest=null;summaryCovered.clear();
+      if([...realtimeWatches.values()].some(watch=>watch.removalPending))void refreshSummaries(new Set());
+      scheduleRealtimeFlush();
+    }
   }
   window.refreshChatSummaries_=refreshSummaries;
   window.flowerChatSummariesFresh_=()=>backgroundOrderWindow().every(order=>{

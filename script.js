@@ -4613,6 +4613,11 @@ ${product.available === true ? "" : '<div class="badge-stock">Нет в нали
       }
 
       if (catalogPopupPending || isDialogVisible(popup)) return;
+      if (!addBtn.disabled && !card.classList.contains("in-cart") && e.target.closest(".product-right")) {
+        e.stopPropagation();
+        addBtn.click();
+        return;
+      }
       catalogPopupPending = true;
       press(card);
       lockBody();
